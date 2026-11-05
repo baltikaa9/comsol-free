@@ -113,6 +113,25 @@ class SSHConfigManager:
 
 
 class SSHClientService:
+    # В неинтерактивной SSH-сессии профиль не загружается и CUDA обычно не в PATH,
+    # поэтому nvcc ищем и в стандартных местах. sh -c — чтобы не зависеть от
+    # оболочки пользователя (в zsh несовпавший glob — ошибка).
+    # -arch=native собирает под установленную видеокарту (CUDA >= 11.6),
+    # при неудаче — под sm_70.
+    DEFAULT_BUILD_AND_RUN = (
+        "sh -c '"
+        "NVCC=$(command -v nvcc); "
+        "for p in /usr/local/cuda/bin/nvcc /opt/cuda/bin/nvcc /usr/local/cuda-*/bin/nvcc; do "
+        "[ -z \"$NVCC\" ] && [ -x \"$p\" ] && NVCC=$p; "
+        "done; "
+        "if [ -z \"$NVCC\" ]; then "
+        "echo \"nvcc не найден: укажите полный путь в команде настроек SSH\" >&2; exit 127; "
+        "fi; "
+        "echo \"Компилятор: $NVCC\"; "
+        "{ $NVCC *.cu -arch=native -o shock.out || $NVCC *.cu -arch=sm_70 -o shock.out; } "
+        "&& ./shock.out'"
+    )
+
     def __init__(self, base_path: str | Path):
         self.base_path = Path(base_path)
         self.cli_path = self._resolve_cli_path()
@@ -157,7 +176,6 @@ class SSHClientService:
         self,
         args: list[str],
         on_output: Callable[[str], None] | None = None,
-        is_retry: bool = False,
     ) -> tuple[bool, str]:
         """Запускает CLI с потоковым выводом."""
         full_output = ""
@@ -181,74 +199,15 @@ class SSHClientService:
             self.proc.wait()
             returncode = self.proc.returncode
 
-            # Если команда не найдена (exit code 127), пробуем найти её через which
-            # Но только один раз (чтобы избежать бесконечной рекурсии)
-            if returncode == 127 and not is_retry:
-                # Извлекаем команду из вывода
-                for line in full_output.split("\n"):
-                    if "command not found" in line or "not found" in line.lower():
-                        # Ищем имя команды в строке
-                        parts = line.split()
-                        for part in parts:
-                            if (
-                                part
-                                and not part.startswith("-")
-                                and not part.startswith("/")
-                            ):
-                                cmd_name = part.strip()
-                                # Ищем через which
-                                which_cmd = (
-                                    f"which {cmd_name} 2>/dev/null || echo not_found"
-                                )
-                                which_args = self._build_cli_args(
-                                    object(),  # type: ignore
-                                    local_file="",
-                                    remote_dir="/tmp",
-                                    cmd=which_cmd,
-                                )
-                                which_success, which_output = self._run_cli(
-                                    which_args, is_retry=True
-                                )
-                                if (
-                                    which_success
-                                    and which_output.strip() != "not_found"
-                                ):
-                                    # Команда найдена, пробуем выполнить с полным путём
-                                    full_output += f"\nНайдена команда {cmd_name}: {which_output.strip()}\n"
-                                    # Перезапускаем с полным путём
-                                    new_args = self._replace_cmd_in_args(
-                                        args, cmd_name, which_output.strip()
-                                    )
-                                    if new_args:
-                                        return self._run_cli(
-                                            new_args, on_output, is_retry=True
-                                        )
-                                break
-
             return returncode == 0, full_output
         except Exception as e:
             return False, full_output + f"\nОшибка: {str(e)}"
 
-    def _replace_cmd_in_args(
-        self, args: list[str], old_cmd: str, new_cmd: str
-    ) -> list[str] | None:
-        """Заменяет команду в аргументах на новый путь."""
-        try:
-            new_args = args.copy()
-            for i, arg in enumerate(new_args):
-                if arg == "-cmd" and i + 1 < len(new_args):
-                    # Заменяем команду в строке
-                    cmd_str = new_args[i + 1]
-                    # Простая замена - заменяем имя команды в начале строки
-                    if cmd_str.strip().startswith(old_cmd):
-                        new_args[i + 1] = cmd_str.replace(old_cmd, new_cmd, 1)
-                    return new_args
-            return None
-        except:
-            return None
-
     def _prepare_project_archive(
-        self, config: SSHConfig, mesh_file: str | None = None
+        self,
+        config: SSHConfig,
+        mesh_file: str | None = None,
+        case_dir: str | Path | None = None,
     ) -> tuple[str, str] | None:
         """
         Создаёт временный архив содержимого папки проекта + сетку внутри.
@@ -286,6 +245,15 @@ class SSHClientService:
                 shutil.copy2(mesh_src, dat_dir / mesh_src.name)
                 print(f"  Сетка скопирована: {mesh_src.name}")
 
+        # Входные файлы кейса (например, __*.ini MUSCL) кладём в корень проекта:
+        # решатель читает их из рабочей директории и пишет в dat/, grd/, bin/.
+        if case_dir:
+            for case_file in Path(case_dir).iterdir():
+                if case_file.is_file():
+                    shutil.copy2(case_file, tmp_project / case_file.name)
+            for output_dir in ("dat", "grd", "bin"):
+                (tmp_project / output_dir).mkdir(exist_ok=True)
+
         # Архивируем содержимое tmp_project - добавляем каждый элемент напрямую
         # Это важно: файлы попадут в корень архива, а не в папку folder_name
         with tarfile.open(archive_path, "w:gz") as tar:
@@ -300,6 +268,7 @@ class SSHClientService:
         config: SSHConfig,
         mesh_file: str | None = None,
         on_output: Callable[[str], None] | None = None,
+        case_dir: str | Path | None = None,
     ) -> tuple[bool, str]:
         """
         Загружает проект и запускает расчёт.
@@ -307,6 +276,7 @@ class SSHClientService:
         :param config: Конфигурация SSH
         :param mesh_file: Путь к файлу сетки (structured_mesh.json)
         :param on_output: Колбек для вывода
+        :param case_dir: Папка с входными файлами кейса (копируются в корень проекта)
         :return: (успех, вывод)
         """
         if not self.cli_path.exists():
@@ -327,7 +297,7 @@ class SSHClientService:
                 compile_cmd = f.read().strip()
             print(f"  Команда из compile.ini: {compile_cmd}")
 
-        archive_info = self._prepare_project_archive(config, mesh_file)
+        archive_info = self._prepare_project_archive(config, mesh_file, case_dir)
         if not archive_info:
             return False, "Не удалось подготовить архив проекта"
 
@@ -375,7 +345,7 @@ class SSHClientService:
             cmd = f"cd {remote_dir} && {compile_cmd}"
         else:
             # Автоматическая компиляция .cu файлов
-            cmd = f"cd {remote_dir} && {nvcc_path} *.cu -arch=sm_70 -o shock.out && ./shock.out"
+            cmd = f"cd {remote_dir} && {self.DEFAULT_BUILD_AND_RUN}"
 
         run_args = self._build_cli_args(
             config, local_file="", remote_dir=remote_dir, cmd=cmd

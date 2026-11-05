@@ -1,7 +1,7 @@
 import json
 import os
 import sys
-from dataclasses import replace
+import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QLineF, QRectF, Qt
@@ -21,7 +21,12 @@ from src.dialogs.boundary_conditions_dialog import BoundaryConditionsDialog
 from src.dialogs.initial_conditions_dialog import InitialConditionsDialog
 from src.dialogs.material_dialog import MaterialDialog
 from src.dialogs.mesh_dialog import MeshDialog
-from src.dialogs.muscl_case_dialog import MusclCaseDialog
+from src.dialogs.muscl_case_dialog import (
+    MUSCL_SECTIONS,
+    MusclCaseDialog,
+    format_muscl_value,
+    normalize_muscl_settings,
+)
 from src.dialogs.ssh_result_dialog import SSHResultDialog, SSHWorker
 from src.dialogs.ssh_settings_dialog import SSHSettingsDialog
 from src.dialogs.turbulence_dialog import TurbulenceDialog
@@ -42,7 +47,7 @@ from src.physics.turbulence_models import (
 from src.services.command_service import CommandService
 from src.services.drawing_service import DrawingService
 from src.services.gmsh_mesh_builder import GmshMeshBuilder
-from src.services.muscl_case_exporter import MusclCaseExporter
+from src.services.muscl_case_exporter import MusclCase, MusclCaseExporter
 from src.services.muscl_geometry_adapter import MusclGeometryAdapter
 from src.services.project_service import ProjectSerializer
 from src.services.selection_service import SelectionService
@@ -136,6 +141,9 @@ class MainWindow(QMainWindow):
         self.actionExportMuscl = QAction("Экспорт кейса MUSCL...", self)
         self.actionExportMuscl.triggered.connect(self.export_muscl_case)
         self.ui.toolBarMisc.addAction(self.actionExportMuscl)
+        self.actionRunMuscl = QAction("Запуск MUSCL по SSH...", self)
+        self.actionRunMuscl.triggered.connect(self.run_muscl_ssh)
+        self.ui.toolBarMisc.addAction(self.actionRunMuscl)
         self.ui.actionUploadSSH.triggered.connect(self.upload_to_ssh)
         self.ui.actionSSHSettings.triggered.connect(self.show_ssh_settings)
 
@@ -167,6 +175,7 @@ class MainWindow(QMainWindow):
             self.ssh_manager.save()
 
         self.ui.graphicsView.viewport().installEventFilter(self)
+        self.ui.projectTree.viewport().installEventFilter(self)
 
         # Инициализация параметров
         self.turbulence_params = TurbulenceParams()
@@ -174,6 +183,8 @@ class MainWindow(QMainWindow):
         self.boundary_edges: list[EdgeItem] = []
         self.initial_conditions = InitialConditions()
         self.material = Material()
+        # Последние настройки решателя MUSCL (сохраняются в проекте)
+        self.muscl_settings: dict = normalize_muscl_settings(None)
 
         # Переменные для работы с проектами
         self.current_project_path = None  # Путь к текущему проекту
@@ -181,6 +192,7 @@ class MainWindow(QMainWindow):
 
         # Инициализация UI
         self.init_turbulence_ui()
+        command_service.on_change = self.update_project_tree
 
     @staticmethod
     def _get_comsol_ssh_dir() -> Path:
@@ -194,6 +206,13 @@ class MainWindow(QMainWindow):
     def eventFilter(self, obj, event: QEvent):
         if obj is self.ui.graphicsView.viewport():
             return self.event_handler.event_filter(event)
+        if obj is self.ui.projectTree.viewport() and event.type() == QEvent.Type.Resize:
+            # Перенос подсказок зависит от ширины панели; мелкие изменения
+            # (появление полосы прокрутки) игнорируем, чтобы не зациклиться.
+            width = obj.width()
+            if abs(width - getattr(self, "_tree_wrap_width", 0)) > 30:
+                self._tree_wrap_width = width
+                self.update_project_tree()
 
         return super().eventFilter(obj, event)
 
@@ -261,17 +280,34 @@ class MainWindow(QMainWindow):
             builder.build_mesh(valid_edges, dx)
             self.export_json()
 
-    def export_muscl_case(self):
+    def _convert_muscl_geometry(self):
+        """(domain, solids, boundary_codes) для MUSCL; ValueError, если не переводится."""
+        valid_edges = [edge for edge in self.boundary_edges if edge.scene() is not None]
+        return MusclGeometryAdapter(
+            self.scene, self.grid_spacing, valid_edges
+        ).convert()
+
+    def _prepare_muscl_case(self) -> MusclCase | None:
+        """Собирает кейс MUSCL из геометрии и настроек дерева проекта."""
         try:
-            domain, solids, boundary_codes = MusclGeometryAdapter(
-                self.scene, self.grid_spacing, self.boundary_edges
-            ).convert()
+            domain, solids, codes = self._convert_muscl_geometry()
         except ValueError as error:
             QMessageBox.critical(self, "Ошибка геометрии MUSCL", str(error))
-            return
+            return None
 
-        dialog = MusclCaseDialog(domain, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        return MusclCase(
+            **self.muscl_settings,
+            **domain,
+            boundary_x_left=codes[0],
+            boundary_x_right=codes[1],
+            boundary_y_bottom=codes[2],
+            boundary_y_top=codes[3],
+            solids=solids,
+        )
+
+    def export_muscl_case(self):
+        case = self._prepare_muscl_case()
+        if case is None:
             return
 
         output_dir = QFileDialog.getExistingDirectory(
@@ -281,15 +317,6 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            case = dialog.get_case()
-            case = replace(
-                case,
-                boundary_x_left=boundary_codes[0],
-                boundary_x_right=boundary_codes[1],
-                boundary_y_bottom=boundary_codes[2],
-                boundary_y_top=boundary_codes[3],
-                solids=solids,
-            )
             MusclCaseExporter.export(case, output_dir)
         except (OSError, ValueError) as error:
             QMessageBox.critical(self, "Ошибка экспорта MUSCL", str(error))
@@ -298,11 +325,30 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "Кейс MUSCL создан",
-            f"Кейс MUSCL записан в:\\n{output_dir}\\n"
+            f"Кейс MUSCL записан в:\n{output_dir}\n"
             f"Область: [{case.xmin:g}, {case.xmax:g}] × "
-            f"[{case.ymin:g}, {case.ymax:g}]\\n"
+            f"[{case.ymin:g}, {case.ymax:g}]\n"
             f"Число препятствий: {len(case.solids)}",
         )
+
+    def run_muscl_ssh(self):
+        """Строит кейс MUSCL из текущей геометрии и запускает его на сервере."""
+        cfg = self._choose_ssh_config()
+        if cfg is None:
+            return
+
+        case = self._prepare_muscl_case()
+        if case is None:
+            return
+
+        case_dir = tempfile.mkdtemp(prefix="muscl_case_")
+        try:
+            MusclCaseExporter.export(case, case_dir)
+        except (OSError, ValueError) as error:
+            QMessageBox.critical(self, "Ошибка экспорта MUSCL", str(error))
+            return
+
+        self._start_ssh_worker(SSHWorker(self.ssh_client, cfg, case_dir=case_dir))
 
     def init_turbulence_ui(self):
         self.ui.projectTree.itemClicked.connect(self.on_tree_item_clicked)
@@ -312,86 +358,134 @@ class MainWindow(QMainWindow):
         )
         self.update_project_tree()
 
+    TREE_DOMAIN = "Расчётная область"
+    TREE_BC = "Граничные условия"
+
     def update_project_tree(self):
-        self.ui.projectTree.clear()
+        tree = self.ui.projectTree
+        expanded = {
+            tree.topLevelItem(i).text(0)
+            for i in range(tree.topLevelItemCount())
+            if tree.topLevelItem(i).isExpanded()
+        }
+        tree.clear()
 
-        material_item = QTreeWidgetItem(["Настройки материала"])
-        material_item.addChild(QTreeWidgetItem([f"ρ: {self.material.rho} кг/м³"]))
-        material_item.addChild(QTreeWidgetItem([f"μ: {self.material.mu} Па·с"]))
+        items = [self._tree_domain_item(), self._tree_bc_item()]
+        for section, fields in MUSCL_SECTIONS.items():
+            section_item = QTreeWidgetItem([section])
+            section_item.setToolTip(0, "Клик — изменить параметры")
+            for key, *_ in fields:
+                section_item.addChild(
+                    QTreeWidgetItem([format_muscl_value(key, self.muscl_settings[key])])
+                )
+            items.append(section_item)
 
-        # Модель турбулентности
-        turbulence_item = QTreeWidgetItem(["Модель турбулентности"])
-        turbulence_item.addChild(
-            QTreeWidgetItem([f"{self.turbulence_params.model.value}"])
+        tree.addTopLevelItems(items)
+        for item in items:
+            item.setExpanded(item.text(0) in expanded or not expanded)
+
+    def _tree_domain_item(self) -> QTreeWidgetItem:
+        item = QTreeWidgetItem([self.TREE_DOMAIN])
+        try:
+            domain, solids, codes = self._convert_muscl_geometry()
+        except ValueError as error:
+            # Длинное сообщение разбиваем на строки по ширине панели дерева
+            tree = self.ui.projectTree
+            indent = tree.indentation() * 2 + 8
+            width = max(tree.viewport().width() - indent, 160)
+            metrics = tree.fontMetrics()
+            lines, line = [], ""
+            for word in f"⚠ {error}".split():
+                candidate = f"{line} {word}".strip()
+                if line and metrics.horizontalAdvance(candidate) > width:
+                    lines.append(line)
+                    line = word
+                else:
+                    line = candidate
+            lines.append(line)
+            for text in lines:
+                row = QTreeWidgetItem([text])
+                row.setForeground(0, Qt.GlobalColor.red)
+                row.setToolTip(0, str(error))
+                row.setData(0, Qt.ItemDataRole.UserRole, str(error))
+                item.addChild(row)
+            return item
+
+        item.addChild(
+            QTreeWidgetItem(
+                [f"x: [{domain['xmin']:g}, {domain['xmax']:g}]  "
+                 f"y: [{domain['ymin']:g}, {domain['ymax']:g}]"]
+            )
+        )
+        nx, ny = self.muscl_settings["nx"], self.muscl_settings["ny"]
+        dx = (domain["xmax"] - domain["xmin"]) / nx
+        dy = (domain["ymax"] - domain["ymin"]) / ny
+        item.addChild(QTreeWidgetItem([f"шаг сетки: dx={dx:.3g}, dy={dy:.3g}"]))
+
+        code_names = {0: "open", 1: "wall slip", 2: "wall no-slip"}
+        sides = ("слева", "справа", "снизу", "сверху")
+        item.addChild(
+            QTreeWidgetItem(
+                ["границы: " + ", ".join(
+                    f"{side} {code_names[code]}" for side, code in zip(sides, codes)
+                )]
+            )
         )
 
-        # Начальные условия
-        init_item = QTreeWidgetItem(["Начальные условия"])
-        init_item.addChild(QTreeWidgetItem([f"u: {self.initial_conditions.u} м/с"]))
-        init_item.addChild(QTreeWidgetItem([f"v: {self.initial_conditions.v} м/с"]))
-        init_item.addChild(QTreeWidgetItem([f"p: {self.initial_conditions.p} Па"]))
+        names = {"ellipse": "эллипс", "rectangle": "прямоугольник",
+                 "right_triangle": "треугольник"}
+        for solid in solids:
+            (x1, y1), (x2, y2) = solid.points
+            if solid.kind == "ellipse":
+                text = f"эллипс: центр ({x1:g}, {y1:g}), полуоси {x2:g}×{y2:g}"
+            else:
+                text = f"{names[solid.kind]}: ({x1:g}, {y1:g}) – ({x2:g}, {y2:g})"
+            item.addChild(QTreeWidgetItem([text]))
+        if not solids:
+            item.addChild(QTreeWidgetItem(["тел нет"]))
+        return item
 
-        if self.turbulence_params.model != TurbulenceModel.LAMINAR:
-            init_item.addChild(
-                QTreeWidgetItem([f"k: {self.initial_conditions.k} м²/с²"])
-            )
-            init_item.addChild(
-                QTreeWidgetItem([f"omega: {self.initial_conditions.omega} 1/с"])
-            )
-
-        # Граничные условия
-        bc_item = QTreeWidgetItem(["Граничные условия"])
+    def _tree_bc_item(self) -> QTreeWidgetItem:
+        item = QTreeWidgetItem([self.TREE_BC])
+        item.setToolTip(0, "Клик — назначить условие выделенным рёбрам (Alt + клик)")
         for bc in self.boundary_conditions:
-            bc_child = QTreeWidgetItem([bc.type.value])
-            bc_child.setData(0, Qt.ItemDataRole.UserRole, bc)
-            # bc_child.addChild(QTreeWidgetItem([f'Type: {bc.bc_type}']))
-
+            count = sum(
+                1
+                for edge in self.boundary_edges
+                if edge.boundary_conditions is bc and edge.scene() is not None
+            )
+            text = bc.type.value
             if isinstance(bc, WallBoundaryConditions):
-                bc_child.addChild(QTreeWidgetItem([f"wall: {bc.wall.value}"]))
+                text += f": {bc.wall.value}"
             elif isinstance(bc, InletBoundaryConditions):
-                bc_child.addChild(QTreeWidgetItem([f"u: {bc.u} м/с"]))
-
-                bc_child.addChild(QTreeWidgetItem([f"v: {bc.v} м/с"]))
-
-            if (
-                isinstance(bc, (InletBoundaryConditions, OpenBoundaryConditions))
-                and self.turbulence_params.model != TurbulenceModel.LAMINAR
-            ):
-                bc_child.addChild(QTreeWidgetItem([f"k: {bc.k} м²/с²"]))
-
-                bc_child.addChild(QTreeWidgetItem([f"omega: {bc.omega} 1/с"]))
-
-            bc_item.addChild(bc_child)
-
-        self.ui.projectTree.addTopLevelItem(material_item)
-        self.ui.projectTree.addTopLevelItem(turbulence_item)
-        self.ui.projectTree.addTopLevelItem(init_item)
-        self.ui.projectTree.addTopLevelItem(bc_item)
+                text += f": u={bc.u:g}, v={bc.v:g}"
+            child = QTreeWidgetItem([f"{text} (рёбер: {count})"])
+            child.setData(0, Qt.ItemDataRole.UserRole, bc)
+            child.setToolTip(0, "Клик — изменить, ПКМ — удалить")
+            item.addChild(child)
+        return item
 
     def on_tree_item_clicked(self, item, column):
         parent = item.parent()
+        top = parent or item
 
-        # Для верхнеуровневых элементов
-        if not parent:
-            if item.text(0) == "Настройки материала":
-                self.edit_material()
-            elif item.text(0) == "Модель турбулентности":
-                self.edit_turbulence_model()
-            elif item.text(0) == "Начальные условия":
-                self.edit_initial_conditions()
-            elif item.text(0) == "Граничные условия":
+        if top.text(0) == self.TREE_DOMAIN:
+            message = item.data(0, Qt.ItemDataRole.UserRole)
+            if message:
+                QMessageBox.information(self, "Что нужно для MUSCL", message)
+        elif top.text(0) == self.TREE_BC:
+            if parent:
+                self.edit_boundary_condition(item)
+            else:
                 self.add_boundary_condition()
-            return
+        elif top.text(0) in MUSCL_SECTIONS:
+            self.edit_muscl_section(top.text(0))
 
-        # Для дочерних элементов
-        parent_text = parent.text(0)
-
-        if parent_text == "Настройки материала":
-            self.edit_material()
-        elif parent_text == "Начальные условия":
-            self.edit_initial_conditions()
-        elif parent_text == "Граничные условия":
-            self.edit_boundary_condition(item)
+    def edit_muscl_section(self, section: str):
+        dialog = MusclCaseDialog(self.muscl_settings, section, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.muscl_settings = dialog.get_data()
+            self.update_project_tree()
 
     def add_boundary_condition(self):
         selected_edges = self.selection_service.selected_edges
@@ -406,7 +500,13 @@ class MainWindow(QMainWindow):
 
             for edge in selected_edges:
                 edge.boundary_conditions = bc
-                self.boundary_edges.append(edge)
+                if edge not in self.boundary_edges:
+                    self.boundary_edges.append(edge)
+            # Условия, у которых переназначили все рёбра, больше не нужны
+            used = {id(edge.boundary_conditions) for edge in self.boundary_edges}
+            self.boundary_conditions[:] = [
+                b for b in self.boundary_conditions if id(b) in used
+            ]
 
         self.update_project_tree()
         self.highlight_edges()
@@ -441,13 +541,16 @@ class MainWindow(QMainWindow):
     def edit_boundary_condition(self, item):
         bc = item.data(0, Qt.ItemDataRole.UserRole)
         dialog = BoundaryConditionsDialog(
-            [edge for edge in self.boundary_edges if edge.boundary_conditions == bc],
+            [edge for edge in self.boundary_edges if edge.boundary_conditions is bc],
             self.turbulence_params.model,
         )
         if dialog.exec():
             new_bc = dialog.get_data()
             index = self.boundary_conditions.index(bc)
             self.boundary_conditions[index] = new_bc
+            for edge in self.boundary_edges:
+                if edge.boundary_conditions is bc:
+                    edge.boundary_conditions = new_bc
             self.update_project_tree()
             self.highlight_edges()
 
@@ -455,9 +558,9 @@ class MainWindow(QMainWindow):
         item = self.ui.projectTree.itemAt(position)
         menu = QMenu()
 
-        if item and item.text(0) == "Граничные условия":
+        if item and item.text(0) == self.TREE_BC:
             menu.addAction("Добавить условие", self.add_boundary_condition)
-        elif item and item.parent() and item.parent().text(0) == "Граничные условия":
+        elif item and item.parent() and item.parent().text(0) == self.TREE_BC:
             menu.addAction(
                 "Удалить условие", lambda: self.delete_boundary_condition(item)
             )
@@ -467,9 +570,10 @@ class MainWindow(QMainWindow):
     def delete_boundary_condition(self, item):
         bc = item.data(0, Qt.ItemDataRole.UserRole)
         self.boundary_conditions.remove(bc)
-        for edge in self.boundary_edges:
-            if edge.boundary_conditions == bc:
-                self.boundary_edges.remove(edge)
+        for edge in [e for e in self.boundary_edges if e.boundary_conditions is bc]:
+            self.boundary_edges.remove(edge)
+            del edge.boundary_conditions
+            edge.setPen(QPen())
         self.update_project_tree()
 
     def export_json(self):
@@ -523,14 +627,37 @@ class MainWindow(QMainWindow):
             self, "Готово", f"Сетка и настройки сохранены в {out_path}"
         )
 
-    def upload_to_ssh(self):
+    def _choose_ssh_config(self) -> SSHConfig | None:
         configs = self.ssh_manager.configs
         if not configs:
             QMessageBox.warning(
                 self, "SSH", "Нет конфигураций. Добавьте через Настройки SSH."
             )
-            return
+            return None
 
+        names = [c.name for c in configs]
+        name, ok = QInputDialog.getItem(
+            self, "Выбор конфигурации", "Подключиться как:", names, 0, False
+        )
+        if not ok:
+            return None
+
+        cfg = next(c for c in configs if c.name == name)
+        if not cfg.project_path:
+            QMessageBox.warning(
+                self, "Ошибка", "Не указана папка с CUDA-проектом в настройках SSH."
+            )
+            return None
+        return cfg
+
+    def _start_ssh_worker(self, worker: SSHWorker):
+        dialog = SSHResultDialog(worker, self)
+        dialog.show()
+        worker.new_line.connect(dialog.append_line)
+        worker.finished.connect(dialog.set_final)
+        worker.start()
+
+    def upload_to_ssh(self):
         # Проверяем наличие сетки
         mesh_file = "structured_mesh.json"
         if not Path(mesh_file).exists():
@@ -539,28 +666,11 @@ class MainWindow(QMainWindow):
             )
             return
 
-        names = [c.name for c in configs]
-        name, ok = QInputDialog.getItem(
-            self, "Выбор конфигурации", "Подключиться как:", names, 0, False
-        )
-        if not ok:
+        cfg = self._choose_ssh_config()
+        if cfg is None:
             return
 
-        cfg = next(c for c in configs if c.name == name)
-
-        # Проверяем, что папка проекта указана
-        if not cfg.project_path:
-            QMessageBox.warning(
-                self, "Ошибка", "Не указана папка с CUDA-проектом в настройках SSH."
-            )
-            return
-
-        worker = SSHWorker(self.ssh_client, cfg, mesh_file)
-        dialog = SSHResultDialog(worker, self)
-        dialog.show()
-        worker.new_line.connect(dialog.append_line)
-        worker.finished.connect(dialog.set_final)
-        worker.start()
+        self._start_ssh_worker(SSHWorker(self.ssh_client, cfg, mesh_file))
 
     def show_ssh_settings(self):
         """Диалог настроек SSH подключения."""
@@ -586,7 +696,7 @@ class MainWindow(QMainWindow):
             item_type = item_data.get("type")
 
             if item_type == "line":
-                self.drawing_service.restore_line(
+                item = self.drawing_service.restore_line(
                     QLineF(
                         item_data["x1"],
                         item_data["y1"],
@@ -595,7 +705,7 @@ class MainWindow(QMainWindow):
                     )
                 )
             elif item_type == "rectangle":
-                self.drawing_service.restore_rect(
+                item = self.drawing_service.restore_rect(
                     QRectF(
                         item_data["x"],
                         item_data["y"],
@@ -604,7 +714,7 @@ class MainWindow(QMainWindow):
                     )
                 )
             elif item_type == "ellipse":
-                self.drawing_service.restore_ellipse(
+                item = self.drawing_service.restore_ellipse(
                     QRectF(
                         item_data["x"],
                         item_data["y"],
@@ -620,7 +730,7 @@ class MainWindow(QMainWindow):
                 path.moveTo(points[0]["x"], points[0]["y"])
                 for p in points[1:]:
                     path.lineTo(p["x"], p["y"])
-                self.drawing_service.restore_curve(path)
+                item = self.drawing_service.restore_curve(path)
 
             elif item_type == "boolean":
                 elements = item_data.get("elements")
@@ -644,7 +754,13 @@ class MainWindow(QMainWindow):
                         )
 
                 edges_data = item_data.get("edges", [])
-                self.drawing_service.restore_boolean(path, edges_data)
+                item = self.drawing_service.restore_boolean(path, edges_data)
+            else:
+                continue
+
+            self.project_serializer.apply_shape_state(
+                item, item_data, self.boundary_edges, self.boundary_conditions
+            )
 
     def _save_to_file(self, filepath: str) -> bool:
         """Сохраняет проект в указанный файл."""
@@ -653,6 +769,7 @@ class MainWindow(QMainWindow):
             self.project_serializer.material = self.material
             self.project_serializer.initial_conditions = self.initial_conditions
             self.project_serializer.turbulence_model = self.turbulence_params.model
+            self.project_serializer.muscl_settings = self.muscl_settings
             # BC не передаём — они живут на рёбрах сцены и сохраняются через serialize_scene
 
             return self.project_serializer.save_project(filepath, self.scene)
@@ -709,6 +826,7 @@ class MainWindow(QMainWindow):
                 self.material = self.project_serializer.material
                 self.initial_conditions = self.project_serializer.initial_conditions
                 self.turbulence_params.model = self.project_serializer.turbulence_model
+            self.muscl_settings = normalize_muscl_settings(project_data.get("muscl"))
 
             # 3. Восстанавливаем геометрию (фигуры добавляются на сцену)
             geometry = project_data.get("geometry", {})

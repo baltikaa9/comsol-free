@@ -12,6 +12,8 @@ import json
 from pathlib import Path
 from typing import Optional
 
+from PySide6.QtCore import QPointF
+
 from src.physics.turbulence_models import (
     BoundaryConditions,
     BoundaryConditionType,
@@ -39,6 +41,8 @@ class ProjectSerializer:
         self.material = Material()
         self.initial_conditions = InitialConditions()
         self.turbulence_model = TurbulenceModel.LAMINAR
+        # Настройки решателя MUSCL (поля MusclCaseDialog.get_settings()).
+        self.muscl_settings: dict = {}
         # boundary_conditions здесь НЕ хранятся — они живут на рёбрах сцены.
         # Список нужен только как временный буфер после десериализации для MainWindow.
         self.restored_boundary_conditions: list[BoundaryConditions] = []
@@ -84,14 +88,19 @@ class ProjectSerializer:
             bc.v = bc_data.get("v", 0.0)
             bc.k = bc_data.get("k", 4.184e-7)
             bc.omega = bc_data.get("omega", 2.78)
-        elif bc_type == "open":
+        # Сохраняется BoundaryConditionType.value ("open boundary");
+        # "open" оставлен для совместимости.
+        elif bc_type in ("open", BoundaryConditionType.OPEN.value):
             bc = OpenBoundaryConditions()
             bc.k = bc_data.get("k", 4.184e-7)
             bc.omega = bc_data.get("omega", 2.78)
         elif bc_type == "wall":
             bc = WallBoundaryConditions()
-            wall_str = bc_data.get("wall", "no_slip")
-            bc.wall = WallType.NO_SLIP if wall_str == "no_slip" else WallType.SLIP
+            # Сохраняется WallType.value ("slip" / "no slip").
+            wall_str = str(bc_data.get("wall", WallType.NO_SLIP.value)).lower()
+            bc.wall = (
+                WallType.SLIP if wall_str == WallType.SLIP.value else WallType.NO_SLIP
+            )
         else:
             # Неизвестный тип — возвращаем базовый wall как безопасный fallback
             bc = WallBoundaryConditions()
@@ -104,7 +113,55 @@ class ProjectSerializer:
     # -------------------------------------------------------------------------
 
     def _serialize_shape(self, item) -> Optional[dict]:
-        """Сериализует одну фигуру. Возвращает None если тип неизвестен."""
+        """Сериализует фигуру вместе с её перемещением/поворотом и ГУ рёбер."""
+        data = self._serialize_shape_geometry(item)
+        if data is None:
+            return None
+
+        # Перемещение (moveBy) и поворот (setRotation) не меняют rect()/path(),
+        # поэтому сохраняются отдельно.
+        pos = item.pos()
+        origin = item.transformOriginPoint()
+        data["pos"] = [float(pos.x()), float(pos.y())]
+        data["rotation"] = float(item.rotation())
+        data["origin"] = [float(origin.x()), float(origin.y())]
+
+        # ГУ привязываются к индексу ребра внутри фигуры: id рёбер берутся из
+        # глобального счётчика и после перезапуска не совпадают.
+        data["edge_bcs"] = [
+            self._serialize_bc(edge.boundary_conditions)
+            if getattr(edge, "boundary_conditions", None) is not None
+            else None
+            for edge in getattr(item, "edges", [])
+        ]
+        return data
+
+    def apply_shape_state(
+        self,
+        item,
+        item_data: dict,
+        boundary_edges_out: list,
+        boundary_conditions_out: list,
+    ) -> None:
+        """Восстанавливает перемещение, поворот и ГУ рёбер фигуры."""
+        if "origin" in item_data:
+            item.setTransformOriginPoint(QPointF(*item_data["origin"]))
+        if "rotation" in item_data:
+            item.setRotation(item_data["rotation"])
+        if "pos" in item_data:
+            item.setPos(QPointF(*item_data["pos"]))
+
+        edges = getattr(item, "edges", [])
+        for edge, bc_data in zip(edges, item_data.get("edge_bcs", [])):
+            if not bc_data:
+                continue
+            bc = self._deserialize_bc(bc_data)
+            edge.boundary_conditions = bc
+            boundary_edges_out.append(edge)
+            boundary_conditions_out.append(bc)
+
+    def _serialize_shape_geometry(self, item) -> Optional[dict]:
+        """Сериализует геометрию фигуры. Возвращает None если тип неизвестен."""
         if isinstance(item, LineItem):
             line = item.line()
             return {
@@ -168,8 +225,9 @@ class ProjectSerializer:
         
             edges_info = []
             for edge in item.edges:
-                # Сохраняем путь в координатах сцены
-                scene_path = edge.sceneTransform().map(edge.path())
+                # Путь в локальных координатах фигуры: pos/rotation фигуры
+                # сохраняются отдельно и применяются при загрузке.
+                scene_path = edge.mapToItem(item, edge.path())
                 edge_elems = []
                 for j in range(scene_path.elementCount()):
                     ee = scene_path.elementAt(j)
@@ -208,19 +266,17 @@ class ProjectSerializer:
         Фигуры и рёбра с BC хранятся раздельно, но в одном разделе geometry.
         """
         shapes_data = []
-        edges_data = []
+        # Порядок добавления (scene.items() отдаёт его в обратном порядке)
+        for item in reversed(scene.items()):
+            if isinstance(item, EdgeItem) or item.parentItem() is not None:
+                continue
+            shape_dict = self._serialize_shape(item)
+            if shape_dict:
+                shapes_data.append(shape_dict)
 
-        for item in scene.items():
-            if isinstance(item, EdgeItem):
-                edge_dict = self._serialize_edge(item)
-                if edge_dict:
-                    edges_data.append(edge_dict)
-            else:
-                shape_dict = self._serialize_shape(item)
-                if shape_dict:
-                    shapes_data.append(shape_dict)
-
-        return {"items": shapes_data, "edges": edges_data}
+        # ГУ хранятся в items[*].edge_bcs; geometry.edges (по id) читается
+        # только из старых файлов проекта.
+        return {"items": shapes_data}
 
     # -------------------------------------------------------------------------
     # Сериализация физики (без BC — они хранятся в geometry.edges)
@@ -288,6 +344,8 @@ class ProjectSerializer:
                 "geometry": self.serialize_scene(scene),
                 "physics": self.serialize_physics(),
             }
+            if self.muscl_settings:
+                project_data["muscl"] = dict(self.muscl_settings)
             Path(filepath).parent.mkdir(parents=True, exist_ok=True)
             with open(filepath, "w", encoding="utf-8") as f:
                 json.dump(project_data, f, ensure_ascii=False, indent=2)

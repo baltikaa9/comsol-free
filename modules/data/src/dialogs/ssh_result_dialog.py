@@ -12,11 +12,14 @@ class SSHWorker(QThread):
     new_line = Signal(str)
     finished = Signal(bool, str)
 
-    def __init__(self, ssh_client, config, mesh_file: str | None = None):
+    def __init__(
+        self, ssh_client, config, mesh_file: str | None = None, case_dir=None
+    ):
         super().__init__()
         self.ssh_client = ssh_client
         self.config = config
         self.mesh_file = mesh_file
+        self.case_dir = case_dir
         self._output = ""
 
     def run(self):
@@ -25,7 +28,10 @@ class SSHWorker(QThread):
             self.new_line.emit(line)
 
         success, output = self.ssh_client.upload_and_execute(
-            self.config, mesh_file=self.mesh_file, on_output=on_output
+            self.config,
+            mesh_file=self.mesh_file,
+            on_output=on_output,
+            case_dir=self.case_dir,
         )
         self.finished.emit(success, output)
 

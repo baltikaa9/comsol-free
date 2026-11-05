@@ -16,6 +16,14 @@ from src.shapes.ellipse_item import EllipseItem
 from src.shapes.rectangle_item import RectangleItem
 
 
+SIDE_NAMES = {"left": "слева", "right": "справа", "bottom": "снизу", "top": "сверху"}
+SHAPE_NAMES = {
+    "LineItem": "линия",
+    "ParametricCurveItem": "кривая",
+    "BooleanShapeItem": "булева фигура",
+}
+
+
 class MusclGeometryAdapter:
     """Convert only exact, supported editor shapes; refuse lossy mappings."""
 
@@ -32,14 +40,17 @@ class MusclGeometryAdapter:
         shapes = self._top_level_shapes()
         rectangles = [item for item in shapes if isinstance(item, RectangleItem)]
         if not rectangles:
-            raise ValueError("Для MUSCL нужен внешний прямоугольник расчётной области")
+            raise ValueError(
+                "Нарисуйте прямоугольник — это расчётная область MUSCL. "
+                "Тела (эллипсы, прямоугольники) рисуйте внутри него."
+            )
 
         domain_item = max(
             rectangles, key=lambda item: item.rect().width() * item.rect().height()
         )
         domain = self._rectangle_bounds(domain_item)
         if domain["xmin"] >= domain["xmax"] or domain["ymin"] >= domain["ymax"]:
-            raise ValueError("Внешний прямоугольник расчётной области вырожден")
+            raise ValueError("Прямоугольник области имеет нулевую ширину или высоту.")
 
         solids: list[MusclSolid] = []
         for shape in shapes:
@@ -61,14 +72,23 @@ class MusclGeometryAdapter:
                 )
                 self._require_solid_wall_conditions(shape)
             elif isinstance(shape, BooleanShapeItem):
-                raise ValueError("Булевы фигуры MUSCL напрямую не поддерживает")
+                raise ValueError(
+                    "MUSCL не поддерживает булевы фигуры. "
+                    "Замените их отдельными эллипсами/прямоугольниками."
+                )
             else:
                 raise ValueError(
-                    f"Форма {type(shape).__name__} не поддерживается как препятствие MUSCL"
+                    f"MUSCL не поддерживает тело «{self._shape_name(shape)}». "
+                    "Тела могут быть только эллипсами и прямоугольниками."
                 )
 
         boundary_codes = self._domain_boundary_codes(domain_item, domain)
         return domain, tuple(solids), boundary_codes
+
+    @staticmethod
+    def _shape_name(item) -> str:
+        name = type(item).__name__
+        return SHAPE_NAMES.get(name, name)
 
     def _top_level_shapes(self):
         shapes = []
@@ -79,7 +99,8 @@ class MusclGeometryAdapter:
                 shapes.append(item)
             elif getattr(item, "edges", None):
                 raise ValueError(
-                    f"Форма {type(item).__name__} не поддерживается экспортом MUSCL"
+                    f"MUSCL не поддерживает фигуру «{self._shape_name(item)}». "
+                    "Удалите её: допустимы только прямоугольники и эллипсы."
                 )
         return shapes
 
@@ -101,7 +122,10 @@ class MusclGeometryAdapter:
         actual = {(round(point.x(), 7), round(point.y(), 7)) for point in corners}
         expected_rounded = {(round(x, 7), round(y, 7)) for x, y in expected}
         if actual != expected_rounded:
-            raise ValueError("Поворот/наклон прямоугольников MUSCL не поддерживается")
+            raise ValueError(
+                "MUSCL не поддерживает повёрнутые прямоугольники. "
+                "Верните поворот на 0°."
+            )
         return {
             "xmin": xmin / self.scale,
             "xmax": xmax / self.scale,
@@ -117,19 +141,24 @@ class MusclGeometryAdapter:
         rx = math.hypot(right.x() - center.x(), right.y() - center.y()) / self.scale
         ry = math.hypot(top.x() - center.x(), top.y() - center.y()) / self.scale
         if rx <= 0 or ry <= 0:
-            raise ValueError("Эллипс-препятствие имеет нулевую полуось")
+            raise ValueError("У эллипса нулевая ширина или высота.")
         # MUSCL supports axis-aligned ellipses only.
         if (
             abs(right.y() - center.y()) > self.TOLERANCE
             or abs(top.x() - center.x()) > self.TOLERANCE
         ):
-            raise ValueError("Поворот эллипса MUSCL не поддерживается")
+            raise ValueError(
+                "MUSCL не поддерживает повёрнутые эллипсы. Верните поворот на 0° "
+                "(или поменяйте ширину и высоту местами для поворота на 90°)."
+            )
         return MusclSolid("ellipse", (self._point(center), (rx, ry)))
 
     def _assigned_bc(self, edge):
         if edge not in self.boundary_edges or not hasattr(edge, "boundary_conditions"):
             raise ValueError(
-                "Назначьте граничное условие каждому ребру области и препятствий"
+                "Не всем рёбрам назначено граничное условие. Выделите рёбра "
+                "(Alt + клик) и кликните «Граничные условия» в дереве. "
+                "Стороны области: open или wall; рёбра тел: wall."
             )
         return edge.boundary_conditions
 
@@ -138,7 +167,7 @@ class MusclGeometryAdapter:
             bc = self._assigned_bc(edge)
             if bc.type != BoundaryConditionType.WALL:
                 raise ValueError(
-                    "Для препятствий MUSCL поддерживается только условие Wall"
+                    "Рёбрам тел можно назначить только условие wall."
                 )
 
     def _domain_boundary_codes(self, item, domain) -> tuple[int, int, int, int]:
@@ -173,15 +202,18 @@ class MusclGeometryAdapter:
                 sides["top"].add(code)
             else:
                 raise ValueError(
-                    "Ребро внешней области не лежит на стороне прямоугольника"
+                    "Ребро прямоугольника области не лежит на его стороне."
                 )
 
         for side, codes in sides.items():
             if not codes:
-                raise ValueError(f"Не назначено граничное условие стороне {side}")
+                raise ValueError(
+                    f"Стороне «{SIDE_NAMES[side]}» области не назначено граничное условие."
+                )
             if len(codes) != 1:
                 raise ValueError(
-                    f"На стороне {side} разные условия; MUSCL задаёт только одно условие на сторону"
+                    f"На стороне «{SIDE_NAMES[side]}» разные условия. "
+                    "MUSCL допускает одно условие на всю сторону."
                 )
         # MUSCL ordering: x-left, x-right, y-bottom, y-top.
         return (
@@ -197,10 +229,11 @@ class MusclGeometryAdapter:
             return 0  # MUSCL free boundary
         if bc.type == BoundaryConditionType.INLET:
             raise ValueError(
-                "MUSCL не задаёт скорость на inlet-границе; выберите поддерживаемый тип условия"
+                "MUSCL не поддерживает условие inlet. Используйте open "
+                "(скорость потока задаётся u0, v0 в «Начальное состояние и газ») или wall."
             )
         if bc.type == BoundaryConditionType.WALL and isinstance(
             bc, WallBoundaryConditions
         ):
             return 1 if bc.wall == WallType.SLIP else 2
-        raise ValueError(f"Тип границы {bc.type.value} не поддерживается MUSCL")
+        raise ValueError(f"MUSCL не поддерживает условие «{bc.type.value}».")

@@ -1,100 +1,113 @@
+"""Настройки решателя MUSCL, редактируемые из дерева проекта по разделам."""
+
 from PySide6.QtWidgets import (
     QComboBox,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
-    QLabel,
     QSpinBox,
     QVBoxLayout,
 )
 from src.dialogs.dialog import Dialog
-from src.services.muscl_case_exporter import MusclCase
+
+RIEMANN_SOLVERS = ["LF", "HLL", "HLLC"]
+LIMITERS = ["minmod", "van Leer", "van Albada"]
+
+# Ключи совпадают с полями MusclCase. Значения — в единицах решателя MUSCL.
+DEFAULT_MUSCL_SETTINGS: dict = {
+    "nx": 2048,
+    "ny": 1024,
+    "t_max": 100.0,
+    "dt_save": 1.0,
+    "courant": 0.5,
+    "riemann_solver": 2,
+    "limiter": 1,
+    "gpu_id": 0,
+    "u0": 4.0,
+    "v0": 0.0,
+    "pressure0": 1.0,
+    "temperature0": 0.3,
+    "vibrational_temperature0": 0.3,
+    "mass_fraction0": 0.0,
+    "gamma": 1.4,
+    "viscosity_1": 0.25e-4,
+    "viscosity_2": 0.25e-4,
+    "conductivity": 1.0e-4,
+    "vibrational_conductivity": 0.0,
+    "viscosity_exponent": 0.8,
+}
+
+# Раздел дерева -> [(ключ, подпись, вид поля, параметры)]
+# вид: "int" (min, max, step), "float" (min, max), "choice" (варианты)
+MUSCL_SECTIONS: dict[str, list[tuple]] = {
+    "Сетка и расчёт": [
+        ("nx", "Nx (кратно 16)", "int", (16, 65536, 16)),
+        ("ny", "Ny (кратно 16)", "int", (16, 65536, 16)),
+        ("t_max", "Максимальное время", "float", (1e-12, 1e12)),
+        ("dt_save", "Интервал сохранения", "float", (1e-12, 1e12)),
+        ("courant", "Число Куранта", "float", (1e-12, 1.0)),
+        ("riemann_solver", "Riemann solver", "choice", RIEMANN_SOLVERS),
+        ("limiter", "Ограничитель наклона", "choice", LIMITERS),
+        ("gpu_id", "GPU id", "int", (0, 1024, 1)),
+    ],
+    "Начальное состояние и газ": [
+        ("u0", "u0", "float", (-1e12, 1e12)),
+        ("v0", "v0", "float", (-1e12, 1e12)),
+        ("pressure0", "P0", "float", (1e-12, 1e12)),
+        ("temperature0", "T0", "float", (1e-12, 1e12)),
+        ("vibrational_temperature0", "Tv0", "float", (1e-12, 1e12)),
+        ("mass_fraction0", "Y0", "float", (0.0, 1.0)),
+        ("gamma", "gamma", "float", (1.000001, 10.0)),
+    ],
+    "Переносные коэффициенты": [
+        ("viscosity_1", "eta0_1", "float", (0.0, 1e12)),
+        ("viscosity_2", "eta0_2", "float", (0.0, 1e12)),
+        ("conductivity", "kappa0", "float", (0.0, 1e12)),
+        ("vibrational_conductivity", "kappa0_v", "float", (0.0, 1e12)),
+        ("viscosity_exponent", "beta_eta", "float", (-10.0, 10.0)),
+    ],
+}
+
+
+def normalize_muscl_settings(settings: dict | None) -> dict:
+    """Дополняет настройки значениями по умолчанию и отбрасывает лишние ключи."""
+    result = dict(DEFAULT_MUSCL_SETTINGS)
+    for key, value in (settings or {}).items():
+        if key in result:
+            result[key] = type(DEFAULT_MUSCL_SETTINGS[key])(value)
+    return result
+
+
+def format_muscl_value(key: str, value) -> str:
+    for fields in MUSCL_SECTIONS.values():
+        for field_key, label, kind, params in fields:
+            if field_key == key:
+                shown = params[value] if kind == "choice" else f"{value:g}"
+                return f"{label}: {shown}"
+    return f"{key}: {value}"
 
 
 class MusclCaseDialog(Dialog):
-    """Collect solver-native settings; values are not inferred from CFD UI units."""
+    """Редактирует один раздел (или все разделы) настроек MUSCL."""
 
-    def __init__(self, domain, parent=None):
+    def __init__(self, settings: dict, section: str | None = None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Параметры расчёта MUSCL")
-        self.resize(480, 700)
+        self.setWindowTitle(section or "Параметры расчёта MUSCL")
+        self.settings = normalize_muscl_settings(settings)
+        self.widgets: dict = {}
 
-        self.values = {}
         layout = QVBoxLayout(self)
-
-        grid_form = QFormLayout()
-        self.nx = self._int(2048, 16, 65536, 16)
-        self.ny = self._int(1024, 16, 65536, 16)
-        self.tmax = self._float(100.0, 1e-12, 1e12)
-        self.dt_save = self._float(1.0, 1e-12, 1e12)
-        self.courant = self._float(0.5, 1e-12, 1.0)
-        self.gpu = self._int(0, 0, 1024)
-        for label, widget in [
-            ("Nx (кратно 16)", self.nx),
-            ("Ny (кратно 16)", self.ny),
-            ("Максимальное время", self.tmax),
-            ("Интервал сохранения", self.dt_save),
-            ("Число Куранта", self.courant),
-            ("GPU id", self.gpu),
-        ]:
-            grid_form.addRow(label, widget)
-        self.riemann = QComboBox()
-        self.riemann.addItems(["LF", "HLL", "HLLC"])
-        self.riemann.setCurrentIndex(2)
-        self.limiter = QComboBox()
-        self.limiter.addItems(["minmod", "van Leer", "van Albada"])
-        self.limiter.setCurrentIndex(1)
-        grid_form.addRow("Riemann solver", self.riemann)
-        grid_form.addRow("Ограничитель наклона", self.limiter)
-        self._group(layout, "Сетка и расчёт", grid_form)
-
-        self.domain = domain
-        domain_form = QFormLayout()
-        domain_form.addRow(
-            "Взята из внешнего прямоугольника геометрии",
-            QLabel(
-                f"[{domain['xmin']:g}, {domain['xmax']:g}] × "
-                f"[{domain['ymin']:g}, {domain['ymax']:g}]"
-            ),
-        )
-        self._group(layout, "Расчётная область", domain_form)
-
-        state_form = QFormLayout()
-        self.u0 = self._float(4.0, -1e12, 1e12)
-        self.v0 = self._float(0.0, -1e12, 1e12)
-        self.p0 = self._float(1.0, 1e-12, 1e12)
-        self.temp0 = self._float(0.3, 1e-12, 1e12)
-        self.tv0 = self._float(0.3, 1e-12, 1e12)
-        self.y0 = self._float(0.0, 0.0, 1.0)
-        self.gamma = self._float(1.4, 1.000001, 10.0)
-        for label, widget in [
-            ("u0 (MUSCL units)", self.u0),
-            ("v0 (MUSCL units)", self.v0),
-            ("P0 (MUSCL units)", self.p0),
-            ("T0 (MUSCL units)", self.temp0),
-            ("Tv0 (MUSCL units)", self.tv0),
-            ("Y0", self.y0),
-            ("gamma", self.gamma),
-        ]:
-            state_form.addRow(label, widget)
-        self._group(layout, "Начальное состояние и газ", state_form)
-
-        transport_form = QFormLayout()
-        self.eta1 = self._float(0.25e-4, 0.0, 1e12)
-        self.eta2 = self._float(0.25e-4, 0.0, 1e12)
-        self.kappa = self._float(1.0e-4, 0.0, 1e12)
-        self.kappa_v = self._float(0.0, 0.0, 1e12)
-        self.beta = self._float(0.8, -10.0, 10.0)
-        for label, widget in [
-            ("eta0_1", self.eta1),
-            ("eta0_2", self.eta2),
-            ("kappa0", self.kappa),
-            ("kappa0_v", self.kappa_v),
-            ("beta_eta", self.beta),
-        ]:
-            transport_form.addRow(label, widget)
-        self._group(layout, "Переносные коэффициенты MUSCL", transport_form)
+        sections = [section] if section else list(MUSCL_SECTIONS)
+        for title in sections:
+            form = QFormLayout()
+            for key, label, kind, params in MUSCL_SECTIONS[title]:
+                widget = self._widget(kind, params, self.settings[key])
+                self.widgets[key] = widget
+                form.addRow(label, widget)
+            box = QGroupBox(title)
+            box.setLayout(form)
+            layout.addWidget(box)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -104,52 +117,29 @@ class MusclCaseDialog(Dialog):
         layout.addWidget(buttons)
 
     @staticmethod
-    def _group(layout, title, form):
-        box = QGroupBox(title)
-        box.setLayout(form)
-        layout.addWidget(box)
-
-    @staticmethod
-    def _float(value, minimum, maximum):
-        widget = QDoubleSpinBox()
-        widget.setDecimals(10)
-        widget.setRange(minimum, maximum)
-        widget.setValue(value)
-        widget.setKeyboardTracking(False)
+    def _widget(kind, params, value):
+        if kind == "choice":
+            widget = QComboBox()
+            widget.addItems(params)
+            widget.setCurrentIndex(value)
+        elif kind == "int":
+            widget = QSpinBox()
+            widget.setRange(params[0], params[1])
+            widget.setSingleStep(params[2])
+            widget.setValue(value)
+        else:
+            widget = QDoubleSpinBox()
+            widget.setDecimals(10)
+            widget.setRange(params[0], params[1])
+            widget.setValue(value)
+            widget.setKeyboardTracking(False)
         return widget
 
-    @staticmethod
-    def _int(value, minimum, maximum, step=1):
-        widget = QSpinBox()
-        widget.setRange(minimum, maximum)
-        widget.setSingleStep(step)
-        widget.setValue(value)
-        return widget
-
-    def get_case(self) -> MusclCase:
-        return MusclCase(
-            nx=self.nx.value(),
-            ny=self.ny.value(),
-            t_max=self.tmax.value(),
-            dt_save=self.dt_save.value(),
-            courant=self.courant.value(),
-            riemann_solver=self.riemann.currentIndex(),
-            limiter=self.limiter.currentIndex(),
-            xmin=self.domain["xmin"],
-            xmax=self.domain["xmax"],
-            ymin=self.domain["ymin"],
-            ymax=self.domain["ymax"],
-            u0=self.u0.value(),
-            v0=self.v0.value(),
-            pressure0=self.p0.value(),
-            temperature0=self.temp0.value(),
-            vibrational_temperature0=self.tv0.value(),
-            mass_fraction0=self.y0.value(),
-            gamma=self.gamma.value(),
-            viscosity_1=self.eta1.value(),
-            viscosity_2=self.eta2.value(),
-            conductivity=self.kappa.value(),
-            vibrational_conductivity=self.kappa_v.value(),
-            viscosity_exponent=self.beta.value(),
-            gpu_id=self.gpu.value(),
-        )
+    def get_data(self) -> dict:
+        """Все настройки MUSCL с изменёнными значениями этого раздела."""
+        result = dict(self.settings)
+        for key, widget in self.widgets.items():
+            result[key] = (
+                widget.currentIndex() if isinstance(widget, QComboBox) else widget.value()
+            )
+        return result
