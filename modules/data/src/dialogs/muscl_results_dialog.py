@@ -79,6 +79,13 @@ class MusclResultsDialog(QDialog):
         self.canvas.mpl_connect("button_press_event", self._select_face)
         self.canvas.setMinimumSize(600, 320)
         layout.addWidget(self.canvas, 1)
+        self.integrals = QLabel()
+        self.integrals.setWordWrap(True)
+        self.integrals.setToolTip(
+            "Среднее по длине выбранного контура. На каждой грани сила давления направлена "
+            "против внешней нормали к телу. Вязкие напряжения не учитываются."
+        )
+        layout.addWidget(self.integrals)
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -108,6 +115,8 @@ class MusclResultsDialog(QDialog):
         wall = self.quantity.currentData() == "wall"
         self.smoothing.setVisible(not wall)
         self.pressure = None
+        self.integrals.clear()
+        self.integrals.hide()
         for widget in (self.contour, self.csv_button, self.png_button):
             widget.setVisible(wall)
         for button in (self.csv_button, self.png_button):
@@ -201,6 +210,7 @@ class MusclResultsDialog(QDialog):
         index = self.contour.currentIndex()
         contour = self.contours[index]
         self.pressure = contour.sample(self.results.field(frame, "p"))
+        values = contour.integrate(self.pressure)
         key = ("wall", index)
         figure = self.canvas.figure
         if self._plot_key != key:
@@ -224,6 +234,12 @@ class MusclResultsDialog(QDialog):
             f"   ·   кадр {frame}   ·   {_time_label(self.results.times[frame])}"
         )
         self.markers = []
+        self.integrals.setText(
+            f"Среднее давление {values.mean_pressure:.8g}    ·    "
+            f"Сила давления на единицу глубины    Fx = {values.force_x:.8g}    "
+            f"Fy = {values.force_y:.8g}    (расч. ед.)"
+        )
+        self.integrals.show()
         self.status.setText(
             f"Граней — {len(self.pressure)}, длина — {contour.distance[-1]:.7g} расч. ед. "
             "Оценка по соседней ячейке газа. Нажмите на график или схему для выбора грани."

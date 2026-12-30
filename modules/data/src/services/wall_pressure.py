@@ -2,11 +2,21 @@
 
 import csv
 from dataclasses import dataclass
+from math import fsum
 from pathlib import Path
 
 import numpy as np
 
 from src.services.muscl_results import Grid
+
+
+@dataclass(frozen=True)
+class PressureIntegrals:
+    """Давление и сила газа на тело на единицу глубины в расчетных единицах."""
+
+    mean_pressure: float
+    force_x: float
+    force_y: float
 
 
 @dataclass(frozen=True)
@@ -29,6 +39,19 @@ class WallContour:
         if np.ma.is_masked(values) or not np.isfinite(values).all():
             raise ValueError("Проверьте давление и маску в газовых ячейках у стенки.")
         return np.asarray(values, dtype=float)
+
+    def integrate(self, pressure: np.ndarray) -> PressureIntegrals:
+        """Интегралы ступенчатого p(s) на одном замкнутом контуре."""
+        dx, dy = np.diff(self.vertices, axis=0).T
+        if pressure.shape != dx.shape or np.ma.is_masked(pressure) or not np.isfinite(pressure).all():
+            raise ValueError("Укажите по одному конечному значению давления на каждую грань.")
+        pressure = np.asarray(pressure, dtype=float)
+        lengths = np.hypot(dx, dy)
+        mean = fsum(pressure * lengths) / fsum(lengths)
+        # Газ справа от направления обхода, поэтому n ds = (dy, -dx).
+        # На замкнутом контуре постоянная часть давления не создает силы.
+        excess = pressure - pressure[0]
+        return PressureIntegrals(mean, fsum(-excess * dy), fsum(excess * dx))
 
 
 def wall_contours(grid: Grid, body: np.ndarray) -> list[WallContour]:

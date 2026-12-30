@@ -40,6 +40,65 @@ def p_shape_reference():
 
 
 class WallContourTest(unittest.TestCase):
+    def test_face_weights_and_pressure_direction(self):
+        body = np.zeros((4, 5), bool)
+        body[1, 1:3] = True
+        contour, = wall_contours(Grid(5, 4, -3, 5, 1, 10), body)
+        # Две нижние грани длиной 2, правая длиной 3, периметр 14.
+        values = contour.integrate(np.array([2, 2, 5, 0, 0, 0], dtype=np.uint8))
+        self.assertAlmostEqual(values.mean_pressure, 23 / 14)
+        self.assertEqual((values.force_x, values.force_y), (-15, 8))
+        for invalid in (np.zeros(5), np.full(6, np.nan), np.ma.masked_all(6)):
+            with self.assertRaises(ValueError):
+                contour.integrate(invalid)
+
+    def test_pressure_from_inside_cavity(self):
+        body = np.zeros((7, 7), bool)
+        body[1:6, 1:6] = True
+        body[2:5, 2:5] = False
+        _, hole = wall_contours(Grid(7, 7, 0, 6, 0, 6), body)
+        y, x = np.indices(body.shape)
+        pressure = np.ma.array(20 + 2 * x - 3 * y, mask=body)
+        values = hole.integrate(hole.sample(pressure))
+        self.assertEqual(values.mean_pressure, 17)
+        self.assertEqual((values.force_x, values.force_y), (12, -18))
+
+    def test_p_shape_integrals_on_two_grids(self):
+        for nx in (320, 640):
+            with self.subTest(nx=nx):
+                h = 10 / nx
+                grid = Grid(nx, nx // 2, h / 2, 10 - h / 2, h / 2, 5 - h / 2)
+                y, x = (np.indices((grid.ny, nx)) + 0.5) * h
+                # Прямоугольник с вырезом из испытания 05, сдвиг модели 1/64.
+                u, v = x - 1 / 64, y - 1 / 64
+                body = (2 < u) & (u <= 6) & (1 < v) & (v <= 4)
+                body &= ~((3 < u) & (u <= 5) & (v <= 3))
+                contour, = wall_contours(grid, body)
+                self.assertEqual(contour.distance[-1], 18)
+                constant = np.ma.array(np.full_like(x, 7.25), mask=body)
+                values = contour.integrate(contour.sample(constant))
+                np.testing.assert_allclose(
+                    [values.mean_pressure, values.force_x, values.force_y],
+                    [7.25, 0, 0], atol=1e-12, rtol=0,
+                )
+
+                # Центр линии контура (4+h, 47/18+h), площадь тела 8.
+                # Суммарная длина вертикальных граней 10, горизонтальных 8.
+                linear = np.ma.array(20 + 2 * x - 3 * y, mask=body)
+                values = contour.integrate(contour.sample(linear))
+                np.testing.assert_allclose(
+                    [values.mean_pressure, values.force_x, values.force_y],
+                    [20 + 2 * (4 + h) - 3 * (47 / 18 + h), -16 - 10 * h, 24 + 12 * h],
+                    atol=1e-12, rtol=0,
+                )
+                # При точных значениях на гранях смещение в газ отсутствует.
+                xm, ym = contour.midpoints.T
+                wall = contour.integrate(20 + 2 * xm - 3 * ym)
+                np.testing.assert_allclose(
+                    [wall.mean_pressure, wall.force_x, wall.force_y],
+                    [values.mean_pressure, -16, 24], atol=1e-12, rtol=0,
+                )
+
     def test_constant_and_linear_on_unequal_steps(self):
         grid = Grid(5, 4, -3, 5, 1, 10)
         body = np.zeros((4, 5), bool)
@@ -134,6 +193,7 @@ class WallPressureResultsTest(unittest.TestCase):
         self.addCleanup(empty.deleteLater)
         empty.quantity.setCurrentIndex(2)
         self.assertIn("Нет замкнутых контуров", empty.status.text())
+        self.assertTrue(empty.integrals.isHidden())
         self.assertFalse(empty.csv_button.isEnabled())
         r.body[3, 5] = True
         r.body[8, 6:8] = True
@@ -141,8 +201,10 @@ class WallPressureResultsTest(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
         dialog.quantity.setCurrentIndex(2)
         self.assertEqual(len(dialog.pressure), 4)
+        first = dialog.integrals.text()
         dialog.contour.setCurrentIndex(1)
         self.assertEqual(len(dialog.pressure), 6)
+        self.assertNotEqual(dialog.integrals.text(), first)
         dialog.frame.setValue(1)
         self.assertEqual(dialog.contour.currentIndex(), 1)
         self.assertEqual(dialog.graph.get_xlim(), (0, 6 / 32))
@@ -153,6 +215,8 @@ class WallPressureResultsTest(unittest.TestCase):
         dialog.smoothing.click()
         dialog.quantity.setCurrentIndex(2)
         graph = dialog.graph
+        self.assertFalse(dialog.integrals.isHidden())
+        self.assertIn("Среднее давление 22.989583", dialog.integrals.text())
         dialog._select_face(SimpleNamespace(inaxes=graph, xdata=0.01))
         dialog.frame.setValue(3)
         self.assertIs(dialog.graph, graph)
@@ -167,6 +231,9 @@ class WallPressureResultsTest(unittest.TestCase):
         self.assertIn("s = 0.015625", dialog.status.text())
         dialog._select_face(SimpleNamespace(inaxes=dialog.wall_map, xdata=2.03125, ydata=1.046875))
         self.assertIn("Грань 576 ", dialog.status.text())
+        self.assertIn("Среднее давление 25.989583", dialog.integrals.text())
+        self.assertIn("Fx = -16.3125", dialog.integrals.text())
+        self.assertIn("Fy = -24.375", dialog.integrals.text())
         for extension, button in (("csv", dialog.csv_button), ("png", dialog.png_button)):
             path = self.root / f"result.{extension}"
             with patch("src.dialogs.muscl_results_dialog.QFileDialog.getSaveFileName",
@@ -188,6 +255,8 @@ class WallPressureResultsTest(unittest.TestCase):
         dialog.frame.setValue(2)
         self.assertFalse(dialog.canvas.figure.axes)
         self.assertIsNone(dialog.pressure)
+        self.assertEqual(dialog.integrals.text(), "")
+        self.assertTrue(dialog.integrals.isHidden())
         self.assertFalse(dialog.csv_button.isEnabled())
         self.assertFalse(dialog.png_button.isEnabled())
         dialog.quantity.setCurrentIndex(1)
