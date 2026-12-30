@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
+from zipfile import ZipFile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -40,6 +41,28 @@ def p_shape_reference():
 
 
 class WallContourTest(unittest.TestCase):
+    def test_integrals_on_solver_masks(self):
+        # Эталоны испытания 05: площадь, периметр и длина вертикальных стенок.
+        shapes = {"rect": (3, 8, 6), "g": (6, 14, 6), "p": (8, 18, 10)}
+        archive = Path(__file__).resolve().parents[3] / "docs/nir05/runs.zip"
+        with ZipFile(archive) as runs:
+            for name, (area, perimeter, vertical) in shapes.items():
+                for nx in (320, 640):
+                    with self.subTest(shape=name, nx=nx):
+                        data = runs.read(f"nir05_{name}_{nx}/ind_cell.grd")
+                        body = np.frombuffer(data, dtype="<f4", offset=56).reshape(-1, nx) == 0
+                        h = 10 / nx
+                        grid = Grid(nx, nx // 2, h / 2, 10 - h / 2, h / 2, 5 - h / 2)
+                        contour, = wall_contours(grid, body)
+                        self.assertEqual(contour.distance[-1], perimeter)
+                        # Для p = 20 + 2x - 3y сила на стенке равна (-2, 3) * площадь.
+                        # Центр соседней газовой ячейки смещен на h/2 вдоль нормали.
+                        y, x = (np.indices(body.shape) + 0.5) * h
+                        field = np.ma.array(20 + 2 * x - 3 * y, mask=body)
+                        result = contour.integrate(contour.sample(field))
+                        self.assertAlmostEqual(result.force_x, -2 * area - vertical * h)
+                        self.assertAlmostEqual(result.force_y, 3 * area + 1.5 * (perimeter - vertical) * h)
+
     def test_face_weights_and_pressure_direction(self):
         body = np.zeros((4, 5), bool)
         body[1, 1:3] = True
