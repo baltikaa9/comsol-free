@@ -146,6 +146,9 @@ class MainWindow(QMainWindow):
         self.actionRunMuscl = QAction("Запуск MUSCL по SSH...", self)
         self.actionRunMuscl.triggered.connect(self.run_muscl_ssh)
         self.ui.toolBarMisc.addAction(self.actionRunMuscl)
+        self.actionMusclResults = QAction("Открыть результаты MUSCL...", self)
+        self.actionMusclResults.triggered.connect(self.open_muscl_results)
+        self.ui.toolBarMisc.addAction(self.actionMusclResults)
         self.ui.actionUploadSSH.triggered.connect(self.upload_to_ssh)
         self.ui.actionSSHSettings.triggered.connect(self.show_ssh_settings)
 
@@ -332,6 +335,26 @@ class MainWindow(QMainWindow):
             f"[{case.ymin:g}, {case.ymax:g}]\n"
             f"Число препятствий: {len(case.solids)}",
         )
+
+    def open_muscl_results(self):
+        from src.dialogs.muscl_results_dialog import MusclResultsDialog
+        from src.services.muscl_results import MusclResults
+
+        directory = QFileDialog.getExistingDirectory(self, "Папка запуска MUSCL")
+        if not directory:
+            return
+        try:
+            results = MusclResults(Path(directory))
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(
+                self, "Ошибка чтения результатов MUSCL",
+                f"{error}\nВыберите папку одного запуска с ind_cell.grd, "
+                "time_frame.dat и подпапкой grd. Проверьте полноту скачивания.",
+            )
+            return
+        dialog = MusclResultsDialog(results, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def run_muscl_ssh(self):
         """Строит кейс MUSCL из текущей геометрии и запускает его на сервере."""
