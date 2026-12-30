@@ -8,15 +8,11 @@ from src.services.muscl_results import MusclResults
 from src.services.wall_pressure import WallContour
 
 
-def draw_pressure(figure: Figure, results: MusclResults, frame: int, number: int,
+def draw_pressure(figure: Figure, results: MusclResults,
                   contour: WallContour, pressure: np.ndarray):
     grid = results.grid
     boundary, graph = figure.subplots(1, 2, width_ratios=(1, 1.8))
     direction = "по часовой стрелке" if contour.clockwise else "против часовой стрелки"
-    figure.suptitle(
-        f"Давление у стенки   ·   контур {number}   ·   {grid.nx} × {grid.ny}"
-        f"   ·   кадр {frame}   ·   t = {results.times[frame]:g} расч. ед."
-    )
     boundary.imshow(results.body, origin="lower", extent=grid.extent, interpolation="nearest",
                     cmap=ListedColormap(["white", "#e0e5ea"]), vmin=0, vmax=1)
     vertices = contour.vertices
@@ -37,8 +33,8 @@ def draw_pressure(figure: Figure, results: MusclResults, frame: int, number: int
     boundary.plot(*vertices[0], "o", color="#192a40", ms=6)
     boundary.annotate("s = 0", vertices[0], xytext=(0, -14), textcoords="offset points",
                       ha="center", fontsize=9)
-    graph.stairs(pressure, distance, baseline=None, color="#192a40", lw=1.5)
+    stairs = graph.stairs(pressure, distance, baseline=None, color="#192a40", lw=1.5)
     graph.set(xlim=(0, distance[-1]), xlabel="s, расч. ед.", ylabel="p, расч. ед.")
     graph.grid(axis="y", alpha=0.3)
     graph.spines["top"].set_visible(False)
-    return boundary, graph
+    return boundary, graph, stairs

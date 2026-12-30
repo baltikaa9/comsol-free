@@ -132,6 +132,51 @@ class MusclResultsTest(unittest.TestCase):
             self.assertEqual(image.get_array()[1, 2], 13 + frame)
         slider.setSliderDown(False)
 
+    def test_revisit_restores_pixels_and_detects_replaced_field(self):
+        dialog = MusclResultsDialog(MusclResults(self.root))
+        self.addCleanup(dialog.deleteLater)
+        dialog.show()
+        self.app.processEvents()
+        canvas = dialog.canvas
+        axes = canvas.figure.axes[0]
+
+        def visit(frame):
+            dialog.frame.setValue(frame)
+            self.app.processEvents()
+            return np.asarray(canvas.buffer_rgba()).copy()
+
+        first = visit(1)
+        self.assertFalse(np.array_equal(first, visit(2)))
+        self.assertIs(axes, canvas.figure.axes[0])
+        with patch.object(canvas.figure, "draw", wraps=canvas.figure.draw) as draw:
+            np.testing.assert_array_equal(visit(1), first)
+            draw.assert_not_called()
+        visit(2)
+        write_grid(self.grd / "p_    1.grd", [5] * 6)
+        self.assertFalse(np.array_equal(visit(1), first))
+        self.assertEqual(axes.images[0].get_clim(), (5, 5))
+        dialog.resize(780, 500)
+        self.app.processEvents()
+        resized = visit(2)
+        canvas.draw()
+        np.testing.assert_array_equal(resized, np.asarray(canvas.buffer_rgba()))
+        dialog.close()
+
+    def test_rapid_changes_keep_last_frame(self):
+        dialog = MusclResultsDialog(MusclResults(self.root))
+        self.addCleanup(dialog.deleteLater)
+        canvas = dialog.canvas
+        for n in (1, 2, 0, 2):
+            dialog.frame.setValue(n)
+        self.app.processEvents()
+        last = np.asarray(canvas.buffer_rgba()).copy()
+        dialog.frame.setValue(1)
+        self.app.processEvents()
+        self.assertFalse(np.array_equal(last, np.asarray(canvas.buffer_rgba())))
+        dialog.frame.setValue(2)
+        self.app.processEvents()
+        np.testing.assert_array_equal(last, np.asarray(canvas.buffer_rgba()))
+
     def test_explicit_zero(self):
         self.log.write_text("0\n0.01\n0.02\n")
         self.assertEqual(MusclResults(self.root).times, [0, 0.01, 0.02])

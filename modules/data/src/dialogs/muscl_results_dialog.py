@@ -2,9 +2,9 @@ from pathlib import Path
 
 import numpy as np
 from matplotlib import colormaps
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.colors import ListedColormap
 from matplotlib.figure import Figure
+from matplotlib.ticker import AutoLocator, ScalarFormatter
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
@@ -15,6 +15,7 @@ from scipy.ndimage import distance_transform_edt
 
 from src.services.muscl_results import MusclResults
 from src.services.wall_pressure import save_pressure_csv, wall_contours
+from src.widgets.field_canvas import FieldCanvas
 from src.widgets.wall_pressure_plot import draw_pressure
 
 
@@ -27,6 +28,7 @@ class MusclResultsDialog(QDialog):
         super().__init__(parent)
         self.results = results
         self._nearest_gas = None
+        self._plot_key = None
         self.setWindowTitle(f"Поля MUSCL — {results.directory.name}")
         self.resize(960, 600)
         layout = QVBoxLayout(self)
@@ -73,7 +75,7 @@ class MusclResultsDialog(QDialog):
         self.png_button.clicked.connect(lambda: self._save_wall("png"))
         self.contour.currentIndexChanged.connect(self.draw_field)
 
-        self.canvas = FigureCanvasQTAgg(Figure(layout="none"))
+        self.canvas = FieldCanvas(Figure(layout="none"))
         self.canvas.mpl_connect("button_press_event", self._select_face)
         self.canvas.setMinimumSize(600, 320)
         layout.addWidget(self.canvas, 1)
@@ -99,10 +101,10 @@ class MusclResultsDialog(QDialog):
         return extended
 
     def draw_field(self):
+        self.canvas.cancel_pending()
         number = self.frame.value()
         self.time.setText(_time_label(self.results.times[number]))
         figure = self.canvas.figure
-        figure.clear()
         wall = self.quantity.currentData() == "wall"
         self.smoothing.setVisible(not wall)
         self.pressure = None
@@ -110,52 +112,74 @@ class MusclResultsDialog(QDialog):
             widget.setVisible(wall)
         for button in (self.csv_button, self.png_button):
             button.setEnabled(False)
-        figure.set_layout_engine("constrained" if wall else "none")
+
         try:
             if wall:
                 self._draw_wall(number)
                 return
             values = self.results.field(number, self.quantity.currentData())
         except (OSError, ValueError) as error:
+            figure.clear()
+            self._plot_key = None
             self.status.setText(f"{error} Проверьте файлы расчета и откройте папку заново.")
             self.canvas.draw_idle()
             return
 
         grid = self.results.grid
-        # Подписи шкалы не должны влиять на положение и размер поля.
-        axes = figure.add_axes((0.10, 0.16, 0.69, 0.75))
-        scale_axes = figure.add_axes((0.82, 0.16, 0.025, 0.75))
-        axes.set(xlabel="x, расч. ед.", ylabel="y, расч. ед.")
         low, high = float(values.min()), float(values.max())
-        smooth = self.smoothing.isChecked() and low != high
-        image = axes.imshow(
-            self._extend_gas(values) if smooth else values,
-            origin="lower", extent=grid.extent, aspect="equal",
-            interpolation="bilinear" if smooth else "nearest", interpolation_stage="data",
-            cmap=colormaps["viridis"].with_extremes(bad="#aaaaaa"),
-            vmin=low, vmax=high,
-        )
-        if smooth and self._nearest_gas is not None:
-            # Маску рисуем без интерполяции поверх сглаженного поля.
-            axes.imshow(
-                self.results.body, origin="lower", extent=grid.extent, aspect="equal",
-                interpolation="nearest", cmap=ListedColormap(["none", "#aaaaaa"]),
-                vmin=0, vmax=1,
+        smooth = self.smoothing.isChecked()
+        data = self._extend_gas(values) if smooth else values
+        key = (self.quantity.currentData(), smooth)
+        if self._plot_key != key:
+            figure.clear()
+            figure.set_layout_engine("none")
+            # Подписи шкалы не должны влиять на положение и размер поля.
+            axes = figure.add_axes((0.10, 0.16, 0.69, 0.75))
+            scale_axes = figure.add_axes((0.82, 0.16, 0.025, 0.75))
+            axes.set(xlabel="x, расч. ед.", ylabel="y, расч. ед.")
+            self._image = axes.imshow(
+                data, origin="lower", extent=grid.extent, aspect="equal",
+                interpolation="bilinear" if smooth else "nearest", interpolation_stage="data",
+                cmap=colormaps["viridis"].with_extremes(bad="#aaaaaa"),
+                vmin=low, vmax=high,
             )
+            if smooth and self._nearest_gas is not None:
+                axes.imshow(
+                    self.results.body, origin="lower", extent=grid.extent, aspect="equal",
+                    interpolation="nearest", cmap=ListedColormap(["none", "#aaaaaa"]),
+                    vmin=0, vmax=1,
+                )
+            # Градиент неизменен, при смене кадра обновляем только пределы шкалы.
+            self._gradient = scale_axes.imshow(
+                np.linspace(0, 1, 256)[:, None], origin="lower", aspect="auto",
+                cmap="viridis", interpolation="nearest",
+            )
+            scale_axes.set_xticks([])
+            scale_axes.yaxis.tick_right()
+            title = "p, расч. ед." if self.quantity.currentData() == "p" else "ρ/ρ₀ [1]"
+            scale_axes.set_title(title, fontsize=10)
+            self._plot_key = key
+        else:
+            self._image.set_data(data)
+            self._image.set_clim(low, high)
+
+        scale_axes = self._gradient.axes
+        self._gradient.set_visible(low != high)
         if low != high:
-            figure.colorbar(image, cax=scale_axes)
+            self._gradient.set_extent((0, 1, low, high))
+            scale_axes.set_ylim(low, high)
+            if not isinstance(scale_axes.yaxis.get_major_locator(), AutoLocator):
+                scale_axes.yaxis.set_major_locator(AutoLocator())
+                scale_axes.yaxis.set_major_formatter(ScalarFormatter())
             scale = f"Газ от {low:.7g} до {high:.7g}"
         else:
             # Один цвет и одна отметка без искусственного диапазона значений.
-            scale_axes.set_facecolor(image.to_rgba(low))
-            scale_axes.set_xticks([])
+            scale_axes.set_facecolor(self._image.to_rgba(low))
+            scale_axes.set_ylim(0, 1)
             scale_axes.set_yticks([0.5], [f"{low:.7g}"])
-            scale_axes.yaxis.tick_right()
             scale = f"Постоянное значение в газе {low:.7g}"
-        title = "p, расч. ед." if self.quantity.currentData() == "p" else "ρ/ρ₀ [1]"
-        scale_axes.set_title(title, fontsize=10)
         self.status.setText(f"{grid.nx} × {grid.ny}    ·    {scale}    ·    Серый цвет — тело")
-        self.canvas.draw_idle()
+        self.canvas.show_field(key, number, values.data)
 
     def _draw_wall(self, frame: int):
         if self.contours is None:
@@ -166,6 +190,8 @@ class MusclResultsDialog(QDialog):
                 self.contour.addItem(f"Контур {n}   ·   начало ({x:g}, {y:g})")
             self.contour.blockSignals(False)
         if not self.contours:
+            self.canvas.figure.clear()
+            self._plot_key = None
             self.status.setText(
                 "Нет замкнутых контуров. Выберите расчет с телом внутри области "
                 "без диагональных касаний."
@@ -175,8 +201,27 @@ class MusclResultsDialog(QDialog):
         index = self.contour.currentIndex()
         contour = self.contours[index]
         self.pressure = contour.sample(self.results.field(frame, "p"))
-        self.wall_map, self.graph = draw_pressure(
-            self.canvas.figure, self.results, frame, index + 1, contour, self.pressure
+        key = ("wall", index)
+        figure = self.canvas.figure
+        if self._plot_key != key:
+            figure.clear()
+            figure.set_layout_engine("none")
+            figure.subplots_adjust(left=0.11, right=0.97, bottom=0.17, top=0.81, wspace=0.42)
+            self.wall_map, self.graph, self._stairs = draw_pressure(
+                figure, self.results, contour, self.pressure
+            )
+            self._plot_key = key
+        else:
+            for marker in self.markers:
+                marker.remove()
+            self._stairs.set_data(values=self.pressure)
+        low, high = float(self.pressure.min()), float(self.pressure.max())
+        margin = 0.05 * (high - low or abs(low) or 1)
+        self.graph.set_ylim(low - margin, high + margin)
+        grid = self.results.grid
+        figure.suptitle(
+            f"Давление у стенки   ·   контур {index + 1}   ·   {grid.nx} × {grid.ny}"
+            f"   ·   кадр {frame}   ·   {_time_label(self.results.times[frame])}"
         )
         self.markers = []
         self.status.setText(
