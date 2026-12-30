@@ -160,6 +160,7 @@ cython_debug/
 .idea/
 
 *test*.py
+!/modules/data/tests/test_*.py
 #data*
 *.ipynb
 
@@ -171,8 +172,11 @@ snippets
 *.mesh
 *.h5
 *.json
+!/examples/quick-start.json
 
 bin/
 *.tar*
 Project_test/
 muscl*/
+
+*.results/

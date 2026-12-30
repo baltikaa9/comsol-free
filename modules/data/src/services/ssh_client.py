@@ -1,11 +1,15 @@
 import json
+import zlib
+import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 from dataclasses import asdict, dataclass
-from pathlib import Path
+from datetime import datetime
+from pathlib import Path, PurePosixPath
+from uuid import uuid4
 from typing import Callable
 
 
@@ -118,8 +122,7 @@ class SSHClientService:
     # оболочки пользователя (в zsh несовпавший glob — ошибка).
     # -arch=native собирает под установленную видеокарту (CUDA >= 11.6),
     # при неудаче — под sm_70.
-    DEFAULT_BUILD_AND_RUN = (
-        "sh -c '"
+    _BUILD = (
         "NVCC=$(command -v nvcc); "
         "for p in /usr/local/cuda/bin/nvcc /opt/cuda/bin/nvcc /usr/local/cuda-*/bin/nvcc; do "
         "[ -z \"$NVCC\" ] && [ -x \"$p\" ] && NVCC=$p; "
@@ -129,13 +132,44 @@ class SSHClientService:
         "fi; "
         "echo \"Компилятор: $NVCC\"; "
         "{ $NVCC *.cu -arch=native -o shock.out || $NVCC *.cu -arch=sm_70 -o shock.out; } "
-        "&& ./shock.out'"
     )
+    DEFAULT_BUILD_AND_RUN = "sh -c " + shlex.quote(_BUILD + "&& ./shock.out")
+
+    # В MUSCL v4.1 при запуске по SSH наблюдался SIGSEGV в malloc при cuInit.
+    # Отключаем tcache только для решателя. Код 1 требует проверки последнего кадра.
+    _RUN_MUSCL = r"""
+marker=$(mktemp .freeflow-start.XXXXXXXX) || exit 1
+trap 'rm -f "$marker"' EXIT
+GLIBC_TUNABLES="${GLIBC_TUNABLES:+$GLIBC_TUNABLES:}glibc.malloc.tcache_count=0" ./shock.out
+rc=$?
+if [ "$rc" -eq 139 ]; then
+    echo "MUSCL аварийно завершился (139). Сохраните журнал и входные файлы из $PWD." >&2
+fi
+[ "$rc" -eq 1 ] || exit "$rc"
+
+frame=$(LC_ALL=C awk '
+    NR == FNR { if (FNR == 4) target = $1; next }
+    END {
+        if (target > 0 && NF == 4 && $1 ~ /^[0-9.]+([eE][+-]?[0-9]+)?$/ && $1+0 >= target+0)
+            printf "%5d", FNR
+    }
+' __start.ini time_frame.dat)
+if [ -n "$frame" ] && [ time_frame.dat -nt "$marker" ]; then
+    for file in "grd/r_$frame.grd" "grd/p_$frame.grd" "dat/U(x)_$frame.dat"; do
+        [ -s "$file" ] && [ "$file" -nt "$marker" ] || exit 1
+    done
+    echo "MUSCL вернул код 1. Конечное время достигнуто, файлы последнего кадра обновлены."
+    exit 0
+fi
+exit 1
+"""
+    MUSCL_BUILD_AND_RUN = "sh -c " + shlex.quote(_BUILD + "|| exit $?\n" + _RUN_MUSCL)
 
     def __init__(self, base_path: str | Path):
         self.base_path = Path(base_path)
         self.cli_path = self._resolve_cli_path()
         self.proc = None
+        self.cancelled = False
 
     def _resolve_cli_path(self) -> Path:
         if sys.platform == "win32":
@@ -169,6 +203,7 @@ class SSHClientService:
 
     def stop_cli(self):
         """Останавливает запущенный CLI процесс."""
+        self.cancelled = True
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
 
@@ -178,6 +213,8 @@ class SSHClientService:
         on_output: Callable[[str], None] | None = None,
     ) -> tuple[bool, str]:
         """Запускает CLI с потоковым выводом."""
+        if self.cancelled:
+            return False, "Операция отменена"
         full_output = ""
         try:
             self.proc = subprocess.Popen(
@@ -196,10 +233,11 @@ class SSHClientService:
                 if on_output:
                     on_output(line)
 
+            self.proc.stdout.close()
             self.proc.wait()
             returncode = self.proc.returncode
 
-            return returncode == 0, full_output
+            return returncode == 0 and not self.cancelled, full_output
         except Exception as e:
             return False, full_output + f"\nОшибка: {str(e)}"
 
@@ -231,6 +269,8 @@ class SSHClientService:
 
         # Копируем все файлы и папки из project_dir в tmp_project
         for item in project_dir.iterdir():
+            if item.is_dir() and item.name.endswith(".results"):
+                continue
             if item.is_file():
                 shutil.copy2(item, tmp_project / item.name)
             elif item.is_dir():
@@ -263,12 +303,72 @@ class SSHClientService:
 
         return archive_path, folder_name
 
+    # Отбираем результаты на сервере до передачи. В каталоге могут быть старые кадры.
+    _PACK_RESULTS = r"""
+set -eo pipefail
+marker=.freeflow-results-start
+test time_frame.dat -nt "$marker" && test -s time_frame.dat || {
+    echo "Нет нового time_frame.dat" >&2
+    exit 1
+}
+{
+    printf 'time_frame.dat\0'
+    if test -f ind_cell.grd && test ind_cell.grd -nt "$marker"; then
+        printf 'ind_cell.grd\0'
+    fi
+    find dat grd bin -type f -newer "$marker" -print0
+} | tar --null -T - -czf -
+"""
+
+    def _download_results(
+        self,
+        config: SSHConfig,
+        results_dir: str | Path,
+        case_dir: str | Path,
+        on_output: Callable[[str], None] | None,
+    ) -> Path:
+        root = Path(results_dir)
+        root.mkdir(parents=True, exist_ok=True)
+        run_name = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_") + uuid4().hex[:8]
+        with tempfile.TemporaryDirectory(dir=root, prefix=".download-") as tmp:
+            archive = Path(tmp) / "results.tar.gz"
+            command = (
+                f"cd {shlex.quote(config.effective_remote_dir)} && "
+                f"bash -c {shlex.quote(self._PACK_RESULTS)}"
+            )
+            args = self._build_cli_args(config, "", config.effective_remote_dir, command)
+            ok, log = self._run_cli(args + ["-output", str(archive)], on_output)
+            if not ok:
+                raise OSError(log.strip().splitlines()[-1] if log.strip() else "Передача прервана")
+
+            staging = Path(tmp) / "run"
+            staging.mkdir()
+            with tarfile.open(archive, "r:gz") as tar:
+                for member in tar:
+                    if self.cancelled:
+                        raise OSError("Передача отменена")
+                    path = PurePosixPath(member.name)
+                    if not member.isfile() or "\\" in member.name or not (
+                        member.name in ("time_frame.dat", "ind_cell.grd")
+                        or (len(path.parts) == 2 and path.parent.name in ("dat", "grd", "bin"))
+                    ):
+                        raise ValueError(f"Недопустимый файл результата {member.name}")
+                    tar.extract(member, staging, filter="data")
+            if not (staging / "time_frame.dat").stat().st_size:
+                raise ValueError("Пустой журнал времени")
+            for ini in Path(case_dir).glob("__*.ini"):
+                shutil.copy2(ini, staging)
+            destination = root / run_name
+            staging.rename(destination)
+            return destination
+
     def upload_and_execute(
         self,
         config: SSHConfig,
         mesh_file: str | None = None,
         on_output: Callable[[str], None] | None = None,
         case_dir: str | Path | None = None,
+        results_dir: str | Path | None = None,
     ) -> tuple[bool, str]:
         """
         Загружает проект и запускает расчёт.
@@ -277,8 +377,10 @@ class SSHClientService:
         :param mesh_file: Путь к файлу сетки (structured_mesh.json)
         :param on_output: Колбек для вывода
         :param case_dir: Папка с входными файлами кейса (копируются в корень проекта)
+        :param results_dir: Каталог запусков внутри локального CUDA-проекта
         :return: (успех, вывод)
         """
+        self.cancelled = False
         if not self.cli_path.exists():
             return False, f"CLI не найден: {self.cli_path}"
 
@@ -304,14 +406,14 @@ class SSHClientService:
         archive_path = archive_info[0]
         remote_dir = config.effective_remote_dir
 
-        print(f"  Загрузка в {remote_dir}...")
+        remote = shlex.quote(remote_dir)
 
         # 1. Создаём папку на сервере
         mkdir_args = self._build_cli_args(
             config,
             local_file="",
             remote_dir=remote_dir,
-            cmd=f"mkdir -p {remote_dir}",
+            cmd=f"mkdir -p -- {remote}",
         )
         success, output = self._run_cli(mkdir_args, on_output)
         if not success:
@@ -326,8 +428,8 @@ class SSHClientService:
             return False, f"Ошибка загрузки архива:\n{output}"
 
         # 3. Распаковываем - файлы попадут прямо в remote_dir
-        archive_name = Path(archive_path).name
-        extract_cmd = f"cd {remote_dir} && tar xzf {archive_name} && rm {archive_name}"
+        archive_name = shlex.quote(Path(archive_path).name)
+        extract_cmd = f"cd {remote} && tar xzf {archive_name} && rm {archive_name}"
 
         extract_args = self._build_cli_args(
             config, local_file="", remote_dir=remote_dir, cmd=extract_cmd
@@ -339,15 +441,35 @@ class SSHClientService:
         # 4. Компиляция и запуск
         if config.run_command.strip():
             # Используем пользовательскую команду
-            cmd = f"cd {remote_dir} && {config.run_command.strip()}"
+            cmd = config.run_command.strip()
         elif compile_cmd:
             # Используем команду из compile.ini
-            cmd = f"cd {remote_dir} && {compile_cmd}"
+            cmd = compile_cmd
         else:
             # Автоматическая компиляция .cu файлов
-            cmd = f"cd {remote_dir} && {self.DEFAULT_BUILD_AND_RUN}"
+            cmd = self.MUSCL_BUILD_AND_RUN if case_dir else self.DEFAULT_BUILD_AND_RUN
+
+        if case_dir and results_dir:
+            cmd = "touch .freeflow-results-start && " + cmd
+        cmd = f"cd {remote} && {cmd}"
 
         run_args = self._build_cli_args(
             config, local_file="", remote_dir=remote_dir, cmd=cmd
         )
-        return self._run_cli(run_args, on_output)
+        success, output = self._run_cli(run_args, on_output)
+        if not success or not case_dir or not results_dir:
+            return success, output
+
+        if on_output:
+            on_output("Скачивание результатов…")
+        try:
+            path = self._download_results(config, results_dir, case_dir, on_output)
+        except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error) as error:
+            message = f"Ошибка скачивания. Результаты на сервере в {remote_dir} ({error})"
+            if on_output:
+                on_output(message)
+            return False, output + message
+        message = f"Результаты сохранены в {path}"
+        if on_output:
+            on_output(message)
+        return True, output + message

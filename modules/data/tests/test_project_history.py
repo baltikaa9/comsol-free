@@ -68,3 +68,26 @@ class ProjectHistoryTest(unittest.TestCase):
         self.add_rectangle()
         self.shortcut(Qt.Key.Key_Y)
         self.assertIsNone(old.scene())
+
+    def test_muscl_results_follow_cuda_directory(self):
+        from src.services.ssh_client import SSHConfig
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            cuda = root / "CUDA project"
+            cuda.mkdir()
+            config = SSHConfig(project_path=str(cuda))
+            for path, name in [(root / "model.json", "model"), (None, "unsaved")]:
+                self.window.current_project_path = path
+                with (
+                    patch.object(self.window, "_choose_ssh_config", return_value=config),
+                    patch.object(self.window, "_prepare_muscl_case"),
+                    patch.object(self.window, "save_project_as") as save,
+                    patch("src.main_window.tempfile.mkdtemp", return_value=directory),
+                    patch("src.main_window.MusclCaseExporter.export"),
+                    patch.object(self.window, "_start_ssh_worker") as start,
+                ):
+                    self.window.run_muscl_ssh()
+                    save.assert_not_called()
+                    worker = start.call_args.args[0]
+                    self.assertEqual(worker.results_dir, cuda / f"{name}.results")

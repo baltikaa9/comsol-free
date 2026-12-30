@@ -343,6 +343,8 @@ class MainWindow(QMainWindow):
         if case is None:
             return
 
+        model_name = Path(self.current_project_path).stem if self.current_project_path else "unsaved"
+        results_dir = Path(cfg.project_path).absolute() / f"{model_name}.results"
         case_dir = tempfile.mkdtemp(prefix="muscl_case_")
         try:
             MusclCaseExporter.export(case, case_dir)
@@ -350,7 +352,10 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Ошибка экспорта MUSCL", str(error))
             return
 
-        self._start_ssh_worker(SSHWorker(self.ssh_client, cfg, case_dir=case_dir))
+        self._start_ssh_worker(SSHWorker(
+            SSHClientService(self.ssh_client.base_path), cfg,
+            case_dir=case_dir, results_dir=results_dir,
+        ))
 
     def init_turbulence_ui(self):
         self.ui.projectTree.itemClicked.connect(self.on_tree_item_clicked)
