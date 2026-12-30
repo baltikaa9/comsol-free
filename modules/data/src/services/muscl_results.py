@@ -23,10 +23,14 @@ class Grid:
     ymax: float
 
     @property
+    def spacing(self) -> tuple[float, float]:
+        return ((self.xmax - self.xmin) / (self.nx - 1),
+                (self.ymax - self.ymin) / (self.ny - 1))
+
+    @property
     def extent(self) -> tuple[float, float, float, float]:
         """Границы ячеек по координатам крайних центров DSBB."""
-        dx = (self.xmax - self.xmin) / (self.nx - 1)
-        dy = (self.ymax - self.ymin) / (self.ny - 1)
+        dx, dy = self.spacing
         return (self.xmin - dx / 2, self.xmax + dx / 2,
                 self.ymin - dy / 2, self.ymax + dy / 2)
 

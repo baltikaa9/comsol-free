@@ -1,15 +1,21 @@
+from pathlib import Path
+
+import numpy as np
 from matplotlib import colormaps
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.colors import ListedColormap
 from matplotlib.figure import Figure
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QSlider, QSpinBox, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
+    QPushButton, QSlider, QSpinBox, QVBoxLayout,
 )
 
 from scipy.ndimage import distance_transform_edt
 
 from src.services.muscl_results import MusclResults
+from src.services.wall_pressure import save_pressure_csv, wall_contours
+from src.widgets.wall_pressure_plot import draw_pressure
 
 
 def _time_label(time: float) -> str:
@@ -29,6 +35,7 @@ class MusclResultsDialog(QDialog):
         self.quantity = QComboBox()
         self.quantity.addItem("Давление p", "p")
         self.quantity.addItem("Плотность ρ/ρ₀", "r")
+        self.quantity.addItem("Давление по контуру p(s)", "wall")
         controls.addWidget(self.quantity)
         self.smoothing = QCheckBox("Сглаживание")
         self.smoothing.setToolTip(
@@ -50,7 +57,24 @@ class MusclResultsDialog(QDialog):
         self.time.setFixedWidth(width + 4)
         controls.addWidget(self.time)
 
+        self.contours = None
+        self.pressure = None
+        wall = QHBoxLayout()
+        layout.addLayout(wall)
+        self.contour = QComboBox()
+        self.contour.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.csv_button = QPushButton("Таблица CSV…")
+        self.png_button = QPushButton("График PNG…")
+        wall.addWidget(self.contour)
+        wall.addStretch()
+        wall.addWidget(self.csv_button)
+        wall.addWidget(self.png_button)
+        self.csv_button.clicked.connect(lambda: self._save_wall("csv"))
+        self.png_button.clicked.connect(lambda: self._save_wall("png"))
+        self.contour.currentIndexChanged.connect(self.draw_field)
+
         self.canvas = FigureCanvasQTAgg(Figure(layout="none"))
+        self.canvas.mpl_connect("button_press_event", self._select_face)
         self.canvas.setMinimumSize(600, 320)
         layout.addWidget(self.canvas, 1)
         self.status = QLabel()
@@ -79,7 +103,18 @@ class MusclResultsDialog(QDialog):
         self.time.setText(_time_label(self.results.times[number]))
         figure = self.canvas.figure
         figure.clear()
+        wall = self.quantity.currentData() == "wall"
+        self.smoothing.setVisible(not wall)
+        self.pressure = None
+        for widget in (self.contour, self.csv_button, self.png_button):
+            widget.setVisible(wall)
+        for button in (self.csv_button, self.png_button):
+            button.setEnabled(False)
+        figure.set_layout_engine("constrained" if wall else "none")
         try:
+            if wall:
+                self._draw_wall(number)
+                return
             values = self.results.field(number, self.quantity.currentData())
         except (OSError, ValueError) as error:
             self.status.setText(f"{error} Проверьте файлы расчета и откройте папку заново.")
@@ -121,3 +156,83 @@ class MusclResultsDialog(QDialog):
         scale_axes.set_title(title, fontsize=10)
         self.status.setText(f"{grid.nx} × {grid.ny}    ·    {scale}    ·    Серый цвет — тело")
         self.canvas.draw_idle()
+
+    def _draw_wall(self, frame: int):
+        if self.contours is None:
+            self.contours = wall_contours(self.results.grid, self.results.body)
+            self.contour.blockSignals(True)
+            for n, contour in enumerate(self.contours, 1):
+                x, y = contour.vertices[0]
+                self.contour.addItem(f"Контур {n}   ·   начало ({x:g}, {y:g})")
+            self.contour.blockSignals(False)
+        if not self.contours:
+            self.status.setText(
+                "Нет замкнутых контуров. Выберите расчет с телом внутри области "
+                "без диагональных касаний."
+            )
+            self.canvas.draw_idle()
+            return
+        index = self.contour.currentIndex()
+        contour = self.contours[index]
+        self.pressure = contour.sample(self.results.field(frame, "p"))
+        self.wall_map, self.graph = draw_pressure(
+            self.canvas.figure, self.results, frame, index + 1, contour, self.pressure
+        )
+        self.markers = []
+        self.status.setText(
+            f"Граней — {len(self.pressure)}, длина — {contour.distance[-1]:.7g} расч. ед. "
+            "Оценка по соседней ячейке газа. Нажмите на график или схему для выбора грани."
+        )
+        self.csv_button.setEnabled(True)
+        self.png_button.setEnabled(True)
+        self.canvas.draw_idle()
+
+    def _select_face(self, event):
+        if self.pressure is None or event.inaxes not in (self.wall_map, self.graph):
+            return
+        contour = self.contours[self.contour.currentIndex()]
+        points = contour.midpoints
+        if event.inaxes is self.wall_map:
+            k = np.argmin(np.sum((points - (event.xdata, event.ydata)) ** 2, axis=1))
+        else:
+            k = np.clip(np.searchsorted(contour.distance, event.xdata, side="right") - 1,
+                        0, len(points) - 1)
+        x, y = points[k]
+        s, p = contour.s[k], self.pressure[k]
+        for marker in self.markers:
+            marker.remove()
+        self.markers = [
+            axes.plot(a, b, "o", color="#c41b43", markeredgecolor="white", zorder=5)[0]
+            for axes, a, b in ((self.wall_map, x, y), (self.graph, s, p))
+        ]
+        self.status.setText(
+            f"Грань {k + 1}   ·   x = {x:.8g}   ·   y = {y:.8g}   ·   "
+            f"s = {s:.8g}   ·   p ≈ {p:.8g}   (расч. ед.)"
+        )
+        self.canvas.draw_idle()
+
+    def _save_wall(self, extension: str):
+        index = self.contour.currentIndex()
+        frame = self.frame.value()
+        name = f"pressure_c{index + 1}_f{frame}.{extension}"
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить распределение давления", str(self.results.directory / name),
+            f"{extension.upper()} (*.{extension})"
+        )
+        if not filename:
+            return
+        path = Path(filename)
+        if path.suffix.lower() != "." + extension:
+            path = Path(f"{path}.{extension}")
+            if path.exists() and QMessageBox.question(
+                self, "Замена файла", f"Заменить {path}?"
+            ) != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            if extension == "csv":
+                save_pressure_csv(path, self.results.grid, frame, self.results.times[frame],
+                                  index + 1, self.contours[index], self.pressure)
+            else:
+                self.canvas.figure.savefig(path, dpi=200)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Ошибка сохранения", f"{error} Выберите другой файл.")
