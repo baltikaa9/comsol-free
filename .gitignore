@@ -173,6 +173,7 @@ snippets
 *.h5
 *.json
 !/examples/quick-start.json
+!/examples/nir05_*.json
 
 bin/
 *.tar*

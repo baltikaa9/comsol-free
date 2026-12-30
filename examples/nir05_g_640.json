@@ -1,0 +1,147 @@
+{
+  "version": 1,
+  "geometry": {
+    "items": [
+      {
+        "type": "rectangle",
+        "x": 0.0,
+        "y": 0.0,
+        "width": 500.0,
+        "height": 250.0,
+        "pos": [
+          0.0,
+          0.0
+        ],
+        "rotation": 0.0,
+        "origin": [
+          0.0,
+          0.0
+        ],
+        "edge_bcs": [
+          {
+            "type": "wall",
+            "wall": "slip"
+          },
+          {
+            "type": "wall",
+            "wall": "no slip"
+          },
+          {
+            "type": "open boundary",
+            "k": 4.184e-07,
+            "omega": 2.78
+          },
+          {
+            "type": "open boundary",
+            "k": 4.184e-07,
+            "omega": 2.78
+          }
+        ]
+      },
+      {
+        "type": "rectangle",
+        "x": 100.78125,
+        "y": 50.78125,
+        "width": 50.0,
+        "height": 150.0,
+        "pos": [
+          0.0,
+          0.0
+        ],
+        "rotation": 0.0,
+        "origin": [
+          0.0,
+          0.0
+        ],
+        "edge_bcs": [
+          {
+            "type": "wall",
+            "wall": "no slip"
+          },
+          {
+            "type": "wall",
+            "wall": "no slip"
+          },
+          {
+            "type": "wall",
+            "wall": "no slip"
+          },
+          {
+            "type": "wall",
+            "wall": "no slip"
+          }
+        ]
+      },
+      {
+        "type": "rectangle",
+        "x": 100.78125,
+        "y": 150.78125,
+        "width": 200.0,
+        "height": 50.0,
+        "pos": [
+          0.0,
+          0.0
+        ],
+        "rotation": 0.0,
+        "origin": [
+          0.0,
+          0.0
+        ],
+        "edge_bcs": [
+          {
+            "type": "wall",
+            "wall": "no slip"
+          },
+          {
+            "type": "wall",
+            "wall": "no slip"
+          },
+          {
+            "type": "wall",
+            "wall": "no slip"
+          },
+          {
+            "type": "wall",
+            "wall": "no slip"
+          }
+        ]
+      }
+    ]
+  },
+  "physics": {
+    "material": {
+      "rho": 1.204,
+      "mu": 1.81397e-05
+    },
+    "initial_conditions": {
+      "u": 0.0,
+      "v": 0.0,
+      "p": 0.0,
+      "k": 4.184e-07,
+      "omega": 2.78
+    },
+    "turbulence_model": "Laminar"
+  },
+  "muscl": {
+    "nx": 640,
+    "ny": 320,
+    "t_max": 0.03,
+    "dt_save": 0.01,
+    "courant": 0.5,
+    "riemann_solver": 2,
+    "limiter": 1,
+    "gpu_id": 0,
+    "u0": 2.5,
+    "v0": 0.0,
+    "pressure0": 1.0,
+    "temperature0": 0.3,
+    "vibrational_temperature0": 0.3,
+    "mass_fraction0": 0.0,
+    "gamma": 1.4,
+    "viscosity_1": 2.5e-05,
+    "viscosity_2": 2.5e-05,
+    "conductivity": 0.0001,
+    "vibrational_conductivity": 0.0,
+    "viscosity_exponent": 0.8
+  }
+}
