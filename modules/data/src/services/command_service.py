@@ -12,7 +12,12 @@ class CommandService:
         if self.on_change:
             self.on_change()
 
+    def clear_history(self) -> None:
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+
     def append(self, command: Command):
+        self.redo_stack.clear()
         self.undo_stack.append(command)
         self._changed()
 

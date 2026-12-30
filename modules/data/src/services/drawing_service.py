@@ -152,32 +152,33 @@ class DrawingService:
 
         return data
 
+    # Фигуры из файла образуют исходное состояние проекта и не входят в историю команд.
     def restore_line(self, line: QLineF) -> LineItem:
         item = LineItem(line)
         item.setPen(self.default_pen)
         item.setFlag(QGraphicsItem.ItemIsSelectable, True)
-        self.command_service.execute(AddCommand(self.scene, item))
+        self.scene.addItem(item)
         return item
     
     def restore_rect(self, rect: QRectF) -> RectangleItem:
         item = RectangleItem(rect)
         item.setPen(self.default_pen)
         item.setFlag(QGraphicsItem.ItemIsSelectable, True)
-        self.command_service.execute(AddCommand(self.scene, item))
+        self.scene.addItem(item)
         return item
     
     def restore_ellipse(self, rect: QRectF) -> EllipseItem:
         item = EllipseItem(rect)
         item.setPen(self.default_pen)
         item.setFlag(QGraphicsItem.ItemIsSelectable, True)
-        self.command_service.execute(AddCommand(self.scene, item))
+        self.scene.addItem(item)
         return item
     
     def restore_curve(self, path: QPainterPath) -> ParametricCurveItem:
         item = ParametricCurveItem(path)
         item.setPen(self.default_pen)
         item.setFlag(QGraphicsPathItem.ItemIsSelectable, True)
-        self.command_service.execute(AddCommand(self.scene, item))
+        self.scene.addItem(item)
         return item
 
     def restore_boolean(self, path: QPainterPath, edges_data: list):
@@ -185,5 +186,5 @@ class DrawingService:
         item = BooleanShapeItem.from_path(path, edges_data)
         item.setPen(self.default_pen)
         item.setFlag(QGraphicsItem.ItemIsSelectable, True)
-        self.command_service.execute(AddCommand(self.scene, item))
+        self.scene.addItem(item)
         return item

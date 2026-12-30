@@ -76,6 +76,8 @@ class MainWindow(QMainWindow):
 
         self.grid_spacing = 50
         self.scene = GridScene(spacing=self.grid_spacing)
+        # PySide6 требует сохранять ссылки на восстановленные фигуры независимо от истории.
+        self._loaded_items = []
         self.scene.setSceneRect(-5000, -5000, 10000, 10000)
 
         self.ui.graphicsView.setScene(self.scene)
@@ -86,27 +88,27 @@ class MainWindow(QMainWindow):
         )
 
         self.selection_service = SelectionService(self.scene)
-        command_service = CommandService()
+        self.command_service = CommandService()
         self.event_handler = EventHandler(
             self,
             self.scene,
             self.ui.graphicsView,
             self.ui.propertiesLayout,
             self.selection_service,
-            command_service,
+            self.command_service,
         )
         self.drawing_service = DrawingService(
-            self, self.scene, command_service, self.selection_service
+            self, self.scene, self.command_service, self.selection_service
         )
         self.boolean_operations = BooleanOperations(
             self,
             self.scene,
-            command_service,
+            self.command_service,
             self.drawing_service,
             self.selection_service,
         )
         self.transformation_operations = TransformationOperations(
-            self, self.scene, command_service, self.selection_service
+            self, self.scene, self.command_service, self.selection_service
         )
 
         self.ui.actionDrawLineByParams.triggered.connect(
@@ -192,7 +194,7 @@ class MainWindow(QMainWindow):
 
         # Инициализация UI
         self.init_turbulence_ui()
-        command_service.on_change = self.update_project_tree
+        self.command_service.on_change = self.update_project_tree
 
     @staticmethod
     def _get_comsol_ssh_dir() -> Path:
@@ -758,6 +760,7 @@ class MainWindow(QMainWindow):
             else:
                 continue
 
+            self._loaded_items.append(item)
             self.project_serializer.apply_shape_state(
                 item, item_data, self.boundary_edges, self.boundary_conditions
             )
@@ -816,7 +819,11 @@ class MainWindow(QMainWindow):
                 return
 
             # 1. Очищаем текущее состояние
+            self.command_service.clear_history()
+            self.selection_service.clear_selection()
+            self.selection_service.clear_edges()
             self.scene.clear()
+            self._loaded_items.clear()
             self.boundary_conditions.clear()
             self.boundary_edges.clear()
 
