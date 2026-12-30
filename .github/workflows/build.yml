@@ -13,6 +13,7 @@ jobs:
       PYTHONUTF8: "1"
 
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
@@ -42,14 +43,21 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      - name: Install GLU for Gmsh (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglu1-mesa
+          uv run python -c "import gmsh; print(gmsh.libpath)"
+
       - name: Install Cairo (Windows)
         if: runner.os == 'Windows'
         id: msys2
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
-          install: mingw-w64-x86_64-cairo
+          install: mingw-w64-ucrt-x86_64-cairo
 
       - name: Configure Cairo DLL path (Windows)
         if: runner.os == 'Windows'
@@ -57,7 +65,7 @@ jobs:
         env:
           MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
         run: |
-          $cairoPath = Join-Path $env:MSYS2_LOCATION "mingw64\bin"
+          $cairoPath = Join-Path $env:MSYS2_LOCATION "ucrt64\bin"
           $dll = Join-Path $cairoPath "libcairo-2.dll"
 
           if (-not (Test-Path $dll)) {
