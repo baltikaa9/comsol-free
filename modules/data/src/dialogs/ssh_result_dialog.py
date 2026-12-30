@@ -29,13 +29,18 @@ class SSHWorker(QThread):
         def on_output(line: str):
             self.new_line.emit(line)
 
-        success, output = self.ssh_client.upload_and_execute(
-            self.config,
-            mesh_file=self.mesh_file,
-            on_output=on_output,
-            case_dir=self.case_dir,
-            results_dir=self.results_dir,
-        )
+        try:
+            success, output = self.ssh_client.upload_and_execute(
+                self.config,
+                mesh_file=self.mesh_file,
+                on_output=on_output,
+                case_dir=self.case_dir,
+                results_dir=self.results_dir,
+            )
+        except (OSError, ValueError) as error:
+            success = False
+            output = f"❌ Проверьте файлы проекта и права доступа. {error}"
+            on_output(output)
         self.finished.emit(success, output)
 
     def stop(self):

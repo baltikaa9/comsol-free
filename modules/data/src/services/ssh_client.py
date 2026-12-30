@@ -12,6 +12,8 @@ from pathlib import Path, PurePosixPath
 from uuid import uuid4
 from typing import Callable
 
+from src.services.muscl_results import MusclResults
+
 
 @dataclass
 class SSHConfig:
@@ -145,12 +147,13 @@ rc=$?
 if [ "$rc" -eq 139 ]; then
     echo "MUSCL аварийно завершился (139). Сохраните журнал и входные файлы из $PWD." >&2
 fi
-[ "$rc" -eq 1 ] || exit "$rc"
+[ "$rc" -eq 0 ] || [ "$rc" -eq 1 ] || exit "$rc"
 
 frame=$(LC_ALL=C awk '
     NR == FNR { if (FNR == 4) target = $1; next }
     END {
-        if (target > 0 && NF == 4 && $1 ~ /^[0-9.]+([eE][+-]?[0-9]+)?$/ && $1+0 >= target+0)
+        # MUSCL пишет время через %g с шестью значащими цифрами.
+        if (target > 0 && NF == 4 && $1 ~ /^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/ && $1+0 >= sprintf("%.6g", target)+0)
             printf "%5d", FNR
     }
 ' __start.ini time_frame.dat)
@@ -158,7 +161,7 @@ if [ -n "$frame" ] && [ time_frame.dat -nt "$marker" ]; then
     for file in "grd/r_$frame.grd" "grd/p_$frame.grd" "dat/U(x)_$frame.dat"; do
         [ -s "$file" ] && [ "$file" -nt "$marker" ] || exit 1
     done
-    echo "MUSCL вернул код 1. Конечное время достигнуто, файлы последнего кадра обновлены."
+    echo "MUSCL вернул код $rc. Конечное время достигнуто, файлы последнего кадра обновлены."
     exit 0
 fi
 exit 1
@@ -326,6 +329,8 @@ test time_frame.dat -nt "$marker" && test -s time_frame.dat || {
         results_dir: str | Path,
         case_dir: str | Path,
         on_output: Callable[[str], None] | None,
+        *,
+        validate_muscl: bool = False,
     ) -> Path:
         root = Path(results_dir)
         root.mkdir(parents=True, exist_ok=True)
@@ -354,13 +359,41 @@ test time_frame.dat -nt "$marker" && test -s time_frame.dat || {
                     ):
                         raise ValueError(f"Недопустимый файл результата {member.name}")
                     tar.extract(member, staging, filter="data")
+                # Конец tar может предшествовать проверке CRC и размера потока gzip.
+                while tar.fileobj.read(64 * 1024):
+                    if self.cancelled:
+                        raise OSError("Передача отменена")
             if not (staging / "time_frame.dat").stat().st_size:
                 raise ValueError("Пустой журнал времени")
             for ini in Path(case_dir).glob("__*.ini"):
                 shutil.copy2(ini, staging)
+            if validate_muscl:
+                self._validate_muscl_results(staging)
+            if self.cancelled:
+                raise OSError("Передача отменена")
             destination = root / run_name
             staging.rename(destination)
             return destination
+
+    def _validate_muscl_results(self, directory: Path) -> None:
+        """Для автоматического запуска проверяем данные до публикации каталога."""
+        with (directory / "__start.ini").open(encoding="utf-8") as stream:
+            try:
+                _, nx, ny, target = (stream.readline().split()[0] for _ in range(4))
+                shape = (int(nx), int(ny))
+                # Точность записи time_frame.dat в MUSCL соответствует %g.
+                end_time = float(format(float(target), ".6g"))
+            except (IndexError, ValueError) as error:
+                raise ValueError("Проверьте размеры сетки и время в __start.ini.") from error
+        results = MusclResults(directory)
+        if (results.grid.nx, results.grid.ny) != shape:
+            raise ValueError("Сетка результатов не совпадает с __start.ini.")
+        if results.times[-1] < end_time:
+            raise ValueError("В time_frame.dat не достигнуто конечное время из __start.ini.")
+        for frame, field in results.paths:
+            if self.cancelled:
+                raise OSError("Передача отменена")
+            results.field(frame, field)
 
     def upload_and_execute(
         self,
@@ -463,7 +496,10 @@ test time_frame.dat -nt "$marker" && test -s time_frame.dat || {
         if on_output:
             on_output("Скачивание результатов…")
         try:
-            path = self._download_results(config, results_dir, case_dir, on_output)
+            path = self._download_results(
+                config, results_dir, case_dir, on_output,
+                validate_muscl=not (config.run_command.strip() or compile_cmd),
+            )
         except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error) as error:
             message = f"Ошибка скачивания. Результаты на сервере в {remote_dir} ({error})"
             if on_output:

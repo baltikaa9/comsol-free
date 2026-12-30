@@ -1,0 +1,81 @@
+test_asymmetric_grid_and_controls (test_muscl_results.MusclResultsTest.test_asymmetric_grid_and_controls) ... ok
+test_bad_mask (test_muscl_results.MusclResultsTest.test_bad_mask) ... ok
+test_bad_or_missing_times (test_muscl_results.MusclResultsTest.test_bad_or_missing_times) ... ok
+test_explicit_zero (test_muscl_results.MusclResultsTest.test_explicit_zero) ... ok
+test_field_updates_while_dragging (test_muscl_results.MusclResultsTest.test_field_updates_while_dragging) ... ok
+test_fixed_plot_bounds_for_constant_and_fractional_scales (test_muscl_results.MusclResultsTest.test_fixed_plot_bounds_for_constant_and_fractional_scales) ... This plugin does not support propagateSizeHints()
+ok
+test_incompatible_or_damaged_grid (test_muscl_results.MusclResultsTest.test_incompatible_or_damaged_grid) ... ok
+test_missing_and_duplicate_fields (test_muscl_results.MusclResultsTest.test_missing_and_duplicate_fields) ... ok
+test_open_from_toolbar (test_muscl_results.MusclResultsTest.test_open_from_toolbar) ... ok
+test_rapid_changes_keep_last_frame (test_muscl_results.MusclResultsTest.test_rapid_changes_keep_last_frame) ... ok
+test_revisit_restores_pixels_and_detects_replaced_field (test_muscl_results.MusclResultsTest.test_revisit_restores_pixels_and_detects_replaced_field) ... This plugin does not support propagateSizeHints()
+ok
+test_smoothing_preserves_body_pixels_and_gas_range (test_muscl_results.MusclResultsTest.test_smoothing_preserves_body_pixels_and_gas_range) ... ok
+test_saved_profiles (test_muscl_results.QuickStartResultsTest.test_saved_profiles) ... ok
+test_automatic_download_checks_all_frames_before_publish (test_muscl_ssh.MusclDownloadTest.test_automatic_download_checks_all_frames_before_publish) ... ok
+test_bad_archive_is_not_published (test_muscl_ssh.MusclDownloadTest.test_bad_archive_is_not_published) ... ok
+test_damaged_gzip_trailer_is_not_published (test_muscl_ssh.MusclDownloadTest.test_damaged_gzip_trailer_is_not_published) ... ok
+test_download_failure_after_calculation (test_muscl_ssh.MusclDownloadTest.test_download_failure_after_calculation) ... ok
+test_failed_run_never_downloads (test_muscl_ssh.MusclDownloadTest.test_failed_run_never_downloads) ... ok
+test_interrupted_transfer_leaves_no_results (test_muscl_ssh.MusclDownloadTest.test_interrupted_transfer_leaves_no_results) ... ok
+test_interrupted_upload_stops_before_extraction (test_muscl_ssh.MusclDownloadTest.test_interrupted_upload_stops_before_extraction) ... ok
+test_only_new_results_in_separate_runs (test_muscl_ssh.MusclDownloadTest.test_only_new_results_in_separate_runs) ... ok
+test_previous_runs_excluded_from_upload (test_muscl_ssh.MusclDownloadTest.test_previous_runs_excluded_from_upload) ... ok
+test_stale_time_rejected (test_muscl_ssh.MusclDownloadTest.test_stale_time_rejected) ... ok
+test_complete_run (test_muscl_ssh.MusclSSHTest.test_complete_run) ... ok
+test_crash_after_save (test_muscl_ssh.MusclSSHTest.test_crash_after_save) ... ok
+test_incomplete_run (test_muscl_ssh.MusclSSHTest.test_incomplete_run) ... ok
+test_new_time_with_stale_pressure (test_muscl_ssh.MusclSSHTest.test_new_time_with_stale_pressure) ... ok
+test_stale_results (test_muscl_ssh.MusclSSHTest.test_stale_results) ... ok
+test_time_precision_matches_solver_journal (test_muscl_ssh.MusclSSHTest.test_time_precision_matches_solver_journal) ... ok
+test_zero_exit_requires_complete_output (test_muscl_ssh.MusclSSHTest.test_zero_exit_requires_complete_output) ... ok
+test_bad_frame_and_recovery (test_nir10.ResultsInterfaceTest.test_bad_frame_and_recovery) ... This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+ok
+test_cancel_wrong_directory_and_damaged_header (test_nir10.ResultsInterfaceTest.test_cancel_wrong_directory_and_damaged_header) ... ok
+test_export_cancel_error_and_retry (test_nir10.ResultsInterfaceTest.test_export_cancel_error_and_retry) ... This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+ok
+test_field_pixels_and_controls (test_nir10.ResultsInterfaceTest.test_field_pixels_and_controls) ... This plugin does not support propagateSizeHints()
+ok
+test_switch_projects_and_compare_profiles (test_nir10.ResultsInterfaceTest.test_switch_projects_and_compare_profiles) ... This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+ok
+test_two_bodies_and_mouse (test_nir10.ResultsInterfaceTest.test_two_bodies_and_mouse) ... This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+ok
+test_load_resets_both_stacks_and_keeps_loaded_geometry (test_project_history.ProjectHistoryTest.test_load_resets_both_stacks_and_keeps_loaded_geometry) ... ok
+test_muscl_results_follow_cuda_directory (test_project_history.ProjectHistoryTest.test_muscl_results_follow_cuda_directory) ... ok
+test_new_edit_discards_redo (test_project_history.ProjectHistoryTest.test_new_edit_discards_redo) ... ok
+test_round_trip_and_export (test_quick_start.QuickStartTest.test_round_trip_and_export) ... ok
+test_crash_visible_in_summary (test_ssh_result_dialog.SSHResultDialogTest.test_crash_visible_in_summary) ... ok
+test_failure_before_streaming (test_ssh_result_dialog.SSHResultDialogTest.test_failure_before_streaming) ... ok
+test_local_read_failure_finishes_worker (test_ssh_result_dialog.SSHResultDialogTest.test_local_read_failure_finishes_worker) ... ok
+test_results_in_summary (test_ssh_result_dialog.SSHResultDialogTest.test_results_in_summary) ... ok
+test_toggle_during_and_after_run (test_ssh_result_dialog.SSHResultDialogTest.test_toggle_during_and_after_run) ... ok
+test_transfer_failure_distinct_from_solver_failure (test_ssh_result_dialog.SSHResultDialogTest.test_transfer_failure_distinct_from_solver_failure) ... ok
+test_constant_and_linear_on_unequal_steps (test_wall_pressure.WallContourTest.test_constant_and_linear_on_unequal_steps) ... ok
+test_face_weights_and_pressure_direction (test_wall_pressure.WallContourTest.test_face_weights_and_pressure_direction) ... ok
+test_hole_and_separate_body (test_wall_pressure.WallContourTest.test_hole_and_separate_body) ... ok
+test_integrals_on_solver_masks (test_wall_pressure.WallContourTest.test_integrals_on_solver_masks) ... ok
+test_no_false_closure_at_border_or_diagonal_contact (test_wall_pressure.WallContourTest.test_no_false_closure_at_border_or_diagonal_contact) ... ok
+test_p_shape_integrals_on_two_grids (test_wall_pressure.WallContourTest.test_p_shape_integrals_on_two_grids) ... ok
+test_pressure_from_inside_cavity (test_wall_pressure.WallContourTest.test_pressure_from_inside_cavity) ... ok
+test_different_contours_and_empty_mask (test_wall_pressure.WallPressureResultsTest.test_different_contours_and_empty_mask) ... ok
+test_p_shape_all_faces (test_wall_pressure.WallPressureResultsTest.test_p_shape_all_faces) ... ok
+test_plot_selection_export_and_failed_frame (test_wall_pressure.WallPressureResultsTest.test_plot_selection_export_and_failed_frame) ... ok
+
+----------------------------------------------------------------------
+Ran 56 tests in 5.334s
+
+OK

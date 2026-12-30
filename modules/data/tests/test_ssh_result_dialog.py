@@ -1,5 +1,6 @@
 import os
 import unittest
+from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -57,6 +58,18 @@ class SSHResultDialogTest(unittest.TestCase):
     def test_failure_before_streaming(self):
         self.dialog.set_final(False, "CLI не найден")
         self.assertIn("CLI не найден", self.text())
+
+    def test_local_read_failure_finishes_worker(self):
+        worker = self.dialog.worker
+        worker.ssh_client = Mock()
+        worker.ssh_client.upload_and_execute.side_effect = PermissionError("compile.ini")
+        worker.new_line.connect(self.dialog.append_line)
+        worker.finished.connect(self.dialog.set_final)
+        worker.run()
+        self.assertIn("Расчет не завершен", self.text())
+        self.assertIn("compile.ini", self.text())
+        self.dialog.details.click()
+        self.assertIn("права доступа", self.text())
 
     def test_results_in_summary(self):
         self.dialog.append_line("Скачивание результатов…")
